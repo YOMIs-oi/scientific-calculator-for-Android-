@@ -38,7 +38,7 @@
 
 不想自己构建/部署时，直接安装：
 
-[`../ScientificCalculator-1.1.0.apk`](../ScientificCalculator-1.1.0.apk)（约 1.24 MB，Android 7+，应用名「科学计算器」，完全离线）
+[`../ScientificCalculator-1.1.2.apk`](../ScientificCalculator-1.1.2.apk)（约 1.24 MB，Android 7+，应用名「科学计算器」，完全离线）
 
 APK 是一个最小 WebView 容器，内嵌 `dist/` 的全部资源；包名 `com.fx999cw.app`。构建方式见 [`../android/README.md`](../android/README.md)。
 

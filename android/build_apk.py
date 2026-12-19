@@ -30,7 +30,7 @@ APKSIGNER_JAR = os.path.join(BT, 'lib', 'apksigner.jar')
 DIST = os.path.join(CALC, 'fx999cw', 'dist')
 ASSETS = os.path.join(HERE, 'assets')
 KEYSTORE = os.path.join(HERE, 'keystore', 'fx999cw.jks')
-OUT = os.path.join(CALC, 'ScientificCalculator-1.1.0.apk')
+OUT = os.path.join(CALC, 'ScientificCalculator-1.1.2.apk')
 
 for p in (JDK, BT, PLATFORM, DIST):
     if not os.path.exists(p):
