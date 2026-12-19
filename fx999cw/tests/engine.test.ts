@@ -116,6 +116,12 @@ describe('functions', () => {
   it('combinatorics and number theory', () => {
     expect(run('nPr(5,2)')).toBe('20')
     expect(run('nCr(5,2)')).toBe('10')
+    expect(run('5nPr2')).toBe('20')
+    expect(run('5nCr2')).toBe('10')
+    expect(run('2+5nPr2')).toBe('22')
+    expect(run('2×5nCr2')).toBe('20')
+    expect(run('3ˣ√8')).toBe('2')
+    expect(run('2×3ˣ√8')).toBe('4')
     expect(run('GCD(12,18)')).toBe('6')
     expect(run('LCM(4,6)')).toBe('12')
     expect(run('MOD(17,5)')).toBe('2')

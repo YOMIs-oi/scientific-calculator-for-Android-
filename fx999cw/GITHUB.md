@@ -47,9 +47,9 @@ mobile-app
 
 ## Release 标签
 
-- **Tag**：`v1.1.2`
-- **Release title**：`v1.1.2 — 科学计算器首次公开版`
-- **Release 附件**：`ScientificCalculator-1.1.2.apk`、`fx999cw-1.0.0.zip`
+- **Tag**：`v1.1.4`
+- **Release title**：`v1.1.4 — 科学计算器首次公开版`
+- **Release 附件**：`ScientificCalculator-1.1.4.apk`、`fx999cw-1.0.0.zip`
 
 ### Release 正文
 
@@ -67,13 +67,13 @@ mobile-app
 
 ### 下载
 
-- Android 7+ 安装包：`ScientificCalculator-1.1.2.apk`
+- Android 7+ 安装包：`ScientificCalculator-1.1.4.apk`
 - PWA 源码与构建产物：`fx999cw-1.0.0.zip`
 
 ### 校验
 
-- APK SHA-256：`B4C4E3D83E7F24FEB75AB90F8C1A9EED9DAD4A41DEE0FD411125AFC121D2EEC8`
-- 包名：`com.fx999cw.app`，versionCode 16 / versionName 1.1.2
+- APK SHA-256：`200FBEF034DF8CEE8EDD571A32EE2FC763F1F7CDA6532498ECA5A0BB3B96ED79`
+- 包名：`com.fx999cw.app`，versionCode 18 / versionName 1.1.4
 
 ### 说明
 
@@ -90,22 +90,22 @@ mobile-app
 cd 01_计算器/fx999cw
 git init
 git add .
-git commit -m "feat: 科学计算器 v1.1.2 首次公开"
+git commit -m "feat: 科学计算器 v1.1.4 首次公开"
 git branch -M main
 git remote add origin https://github.com/<你的用户名>/<仓库名>.git
 git push -u origin main
 
-git tag -a v1.1.2 -m "科学计算器 v1.1.2"
-git push origin v1.1.2
+git tag -a v1.1.4 -m "科学计算器 v1.1.4"
+git push origin v1.1.4
 ```
 
 然后在 GitHub 网页：
 
 1. **Releases → Draft a new release**
-2. 选择 tag `v1.1.2`
-3. 标题填 `v1.1.2 — 科学计算器首次公开版`
+2. 选择 tag `v1.1.4`
+3. 标题填 `v1.1.4 — 科学计算器首次公开版`
 4. 粘贴上面的 Release 正文
-5. 把 `ScientificCalculator-1.1.2.apk` 拖进附件
+5. 把 `ScientificCalculator-1.1.4.apk` 拖进附件
 6. Publish release
 
 APK 放在 Releases 附件里即可，不需要提交进 Git 仓库；`fx999cw` 的 `.gitignore` 已经忽略了 `node_modules/`、`dist-test/`、`sc/` 等本地产物。

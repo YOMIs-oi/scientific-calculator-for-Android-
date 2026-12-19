@@ -17,7 +17,7 @@ import { CONSTANTS, UNIT_CONVERSIONS } from './constants.js'
 // ----------------------------------------------------------------- tokens
 export interface Token { t: 'num' | 'id' | 'op' | 'eof'; v: string; pos: number }
 
-const MULTI_OPS = ['⁻¹', '<=', '>=', '!=', '→', '►', '≤', '≥', '≠']
+const MULTI_OPS = ['⁻¹', '<=', '>=', '!=', '→', '►', '≤', '≥', '≠', 'ˣ√']
 const SINGLE_OPS = new Set('+-−×*/÷^(),!%°′″²³:|∠='.split(''))
 const INVERSE_LITERALS: Array<[string, string]> = [
   ['sinh⁻¹', 'asinh'], ['cosh⁻¹', 'acosh'], ['tanh⁻¹', 'atanh'],
@@ -189,8 +189,24 @@ export function parse(src: string): Expr {
   }
 
   function power(): Expr {
-    const base = postfix()
-    if (eat('^')) return { t: 'bin', op: '^', a: base, b: unary() }
+    let base = postfix()
+    for (;;) {
+      if (eat('^')) { base = { t: 'bin', op: '^', a: base, b: unary() }; continue }
+      // Casio-style infix forms: 3ˣ√8 (degree first), 5nPr2, 5nCr2.
+      if (isOp('ˣ√')) {
+        next()
+        // x√y means the x-th root of y; the engine's root(radicand, degree) takes y first.
+        const radicand = unary()
+        base = { t: 'call', name: 'root', args: [radicand, base] }
+        continue
+      }
+      if (peek().t === 'id' && (peek().v === 'nPr' || peek().v === 'nCr')) {
+        const name = next().v
+        base = { t: 'call', name, args: [base, unary()] }
+        continue
+      }
+      break
+    }
     return base
   }
 

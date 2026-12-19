@@ -1,7 +1,7 @@
 import { useEffect, useMemo, useRef, useState } from 'preact/hooks'
 import { Calculator, Settings, Formatted, Value, CONSTANTS, UNIT_CONVERSIONS, VAR_NAMES, MAT_NAMES, VCT_NAMES } from '../engine/index.js'
 import { Keypad, KeyDef } from './Keypad.js'
-import { RichInput, isInTemplateField, richToDisplay, richToExpression, templateSyntaxIndices } from './rich.js'
+import { RichInput, isInTemplateField, richToDisplay, richToExpression, richBackspace, moveRichCursor } from './rich.js'
 import { MathBlock } from './common.js'
 
 interface Props {
@@ -307,12 +307,9 @@ export function CalcApp(props: Props) {
       calc.lastValue = null
       return
     }
-    const pos = cursorRef.current
-    if (pos <= 0) return
-    const current = inputRef.current
-    if (templateSyntaxIndices(current).has(pos - 1)) return
-    const next = current.slice(0, pos - 1) + current.slice(pos)
-    setEd(next, pos - 1)
+    const result = richBackspace(inputRef.current, cursorRef.current)
+    if (!result) return
+    setEd(result.text, result.pos)
   }
 
   const clearAll = () => {
@@ -323,7 +320,7 @@ export function CalcApp(props: Props) {
   }
 
   const moveCursor = (delta: number) => {
-    setEd(inputRef.current, Math.max(0, Math.min(inputRef.current.length, cursorRef.current + delta)))
+    setEd(inputRef.current, moveRichCursor(inputRef.current, cursorRef.current, delta > 0 ? 1 : -1))
   }
 
   const handleKey = (key: KeyDef) => {

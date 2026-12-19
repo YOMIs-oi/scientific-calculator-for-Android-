@@ -1,5 +1,5 @@
 /* fx-999CN CW offline cache */
-const VERSION = 'kxjsq-v13'
+const VERSION = 'kxjsq-v15'
 const SHELL = [
   './',
   './index.html',

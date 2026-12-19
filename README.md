@@ -2,13 +2,13 @@
 
 ## Android 安装包（推荐）
 
-[`ScientificCalculator-1.1.2.apk`](ScientificCalculator-1.1.2.apk)
+[`ScientificCalculator-1.1.4.apk`](ScientificCalculator-1.1.4.apk)
 
 - 应用名：**科学计算器**（兼容卡西欧 fx-999CN CW 功能）
 - 大小：1,304,873 字节（约 1.24 MB）
-- 包名：`com.fx999cw.app`，版本 1.1.2（versionCode 16）
+- 包名：`com.fx999cw.app`，版本 1.1.4（versionCode 18）
 - 要求：Android 7.0（API 24）及以上，竖屏
-- SHA-256：`B4C4E3D83E7F24FEB75AB90F8C1A9EED9DAD4A41DEE0FD411125AFC121D2EEC8`
+- SHA-256：`200FBEF034DF8CEE8EDD571A32EE2FC763F1F7CDA6532498ECA5A0BB3B96ED79`
 
 安装：
 

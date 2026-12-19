@@ -43,11 +43,11 @@ for (const [name, expected] of inserts) {
 
 // 3. SHIFT text inserts
 const shifts = [
-  ['√', '∛('], ['x^', 'root('], ['x²', '⁻¹'], ['log', 'ln('], ['(−)', 'e'],
+  ['√', '∛('], ['x^', 'ˣ√'], ['x²', '⁻¹'], ['log', 'ln('], ['(−)', 'e'],
   ['sin', 'sin⁻¹('], ['cos', 'cos⁻¹('], ['tan', 'tan⁻¹('], [')', ','],
   ['7', 'π'], ['8', '∠'], ['9', 'i'], ['4', 'A'], ['5', 'B'], ['6', 'C'],
   ['1', 'D'], ['2', 'E'], ['3', 'F'], ['0', 'x'], ['.', 'y'], ['×10ˣ', 'z'],
-  ['+', 'nPr('], ['−', 'nCr('], ['=', 'Ans'],
+  ['+', 'nPr'], ['−', 'nCr'], ['=', 'Ans'],
 ]
 for (const [name, expected] of shifts) {
   await clear(); await pressShift(name)
@@ -99,7 +99,7 @@ await calc(['√', '9', '='], '3', '√9 = 3')
 await calc(['2', 'x²', '='], '4', '2² = 4')
 await calc(['2', 'x^', '3', '='], '8', '2³ = 8')
 await calc([['shift', '√'], '8', '='], '2', '∛8 = 2')
-await calc([['shift', 'x^'], '8', ['shift', ')'], '3', '='], '2', 'root(8,3) = 2')
+await calc(['3', ['shift', 'x^'], '8', '='], '2', '3ˣ√8 = 2 (infix x-th root)')
 await calc(['log', '1', '0', '0', '='], '2', 'log(100) = 2')
 await calc([['shift', 'log'], ['shift', '(−)'], '='], '1', 'ln(e) = 1')
 await calc(['sin', '3', '0', '='], '0.5', 'sin(30°) = 0.5')
@@ -109,8 +109,8 @@ await calc([['shift', '(−)'], '='], '2.71828', 'e via SHIFT+(−)')
 await calc(['2', '×10ˣ', '3', '='], '2000', '2×10³ = 2000')
 await calc([['shift', '(−)'], 'x^', '1', '='], '2.71828', 'e¹ = 2.71828…')
 await calc([['shift', '9'], 'x²', '='], '-1', 'i² = −1')
-await calc([['shift', '+'], '5', ['shift', ')'], '2', '='], '20', 'nPr(5,2) = 20')
-await calc([['shift', '−'], '5', ['shift', ')'], '2', '='], '10', 'nCr(5,2) = 10')
+await calc(['5', ['shift', '+'], '2', '='], '20', '5 nPr 2 = 20 (infix)')
+await calc(['5', ['shift', '−'], '2', '='], '10', '5 nCr 2 = 10 (infix)')
 
 // Ans via SHIFT+=
 await clear(); for (const n of ['2', '+', '3', '=']) await key(n).click(); await page.waitForTimeout(80)

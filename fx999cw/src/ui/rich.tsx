@@ -118,10 +118,68 @@ export function templateSyntaxIndices(value: string): Set<number> {
   for (const tok of scanRich(value)) {
     if (tok.t !== 'template') continue
     set.add(tok.start)
-    set.add(tok.start + 1)
-    for (const f of tok.fields) set.add(f.end)
+    for (const f of tok.fields) {
+      set.add(f.start - 1) // opening brace
+      set.add(f.end)       // closing brace
+    }
   }
   return set
+}
+
+/** Move the caret one visible step, skipping template syntax that has no field. */
+export function moveRichCursor(value: string, pos: number, delta: -1 | 1): number {
+  if (!value) return 0
+  const valid = new Set<number>()
+  for (const tok of scanRich(value)) {
+    if (tok.t === 'text') {
+      for (let i = tok.start; i <= tok.start + tok.text.length; i++) valid.add(i)
+    } else {
+      for (const f of tok.fields) {
+        for (let i = f.start; i <= f.end; i++) valid.add(i)
+      }
+      valid.add(tok.end)
+    }
+  }
+  let p = pos + delta
+  while (p >= 0 && p <= value.length) {
+    if (valid.has(p)) return p
+    p += delta
+  }
+  return pos
+}
+
+export interface RichEdit {
+  text: string
+  pos: number
+}
+
+/**
+ * Backspace inside a rich template.
+ * - Inside a non-empty field: delete the character before the caret.
+ * - At the start of a later field: step back to the end of the previous field.
+ * - At the start of the first field (or right after the template): remove the whole template.
+ * This keeps the markup well-formed instead of exposing raw braces when fields are empty.
+ */
+export function richBackspace(value: string, pos: number): RichEdit | null {
+  if (pos <= 0) return null
+  for (const tok of scanRich(value)) {
+    if (tok.t !== 'template') continue
+    if (pos === tok.end) {
+      return { text: value.slice(0, tok.start) + value.slice(tok.end), pos: tok.start }
+    }
+    for (let k = 0; k < tok.fields.length; k++) {
+      const f = tok.fields[k]
+      if (pos > f.start && pos <= f.end) {
+        return { text: value.slice(0, pos - 1) + value.slice(pos), pos: pos - 1 }
+      }
+      if (pos === f.start) {
+        if (k > 0) return { text: value, pos: tok.fields[k - 1].end }
+        return { text: value.slice(0, tok.start) + value.slice(tok.end), pos: tok.start }
+      }
+    }
+  }
+  if (templateSyntaxIndices(value).has(pos - 1)) return null
+  return { text: value.slice(0, pos - 1) + value.slice(pos), pos: pos - 1 }
 }
 
 export interface CaretProps {
