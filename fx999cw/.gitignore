@@ -1,0 +1,8 @@
+node_modules/
+dist/
+dist-test/
+.edge-tmp/
+sc/
+.pnpm-store/
+*.log
+.DS_Store

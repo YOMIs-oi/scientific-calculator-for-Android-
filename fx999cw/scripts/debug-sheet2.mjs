@@ -1,0 +1,17 @@
+import { chromium } from 'playwright-core'
+const edge = 'C:\\Program Files (x86)\\Microsoft\\Edge\\Application\\msedge.exe'
+const browser = await chromium.launch({ executablePath: edge, headless: true })
+const page = await browser.newPage({ viewport: { width: 390, height: 844 } })
+await page.goto('http://127.0.0.1:4173/', { waitUntil: 'networkidle' })
+await page.locator('.home-item', { hasText: '数据表格' }).first().click()
+await page.waitForTimeout(200)
+const byCell = (id) => page.locator(`input[data-cell="${id}"]`)
+await byCell('A1').fill('1')
+await byCell('A2').fill('2')
+await byCell('A3').fill('=A1+A2')
+console.log('A1', await byCell('A1').inputValue(), 'A2', await byCell('A2').inputValue(), 'A3', await byCell('A3').inputValue())
+await page.getByRole('button', { name: '重新计算', exact: true }).click()
+await page.waitForTimeout(300)
+const rows = await page.locator('table.grid tbody tr').evaluateAll((trs) => trs.slice(0, 3).map((tr) => tr.innerText))
+console.log('ROWS', rows)
+await browser.close()

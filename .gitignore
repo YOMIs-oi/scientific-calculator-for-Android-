@@ -1,0 +1,11 @@
+# local build/runtime files
+node_modules/
+dist-test/
+.edge-tmp/
+sc/
+_proposal/
+.build/
+
+# generated Android build directories
+android/build/
+android/assets/

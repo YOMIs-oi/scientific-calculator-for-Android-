@@ -1,0 +1,27 @@
+{
+  "name": "fx999cw",
+  "private": true,
+  "version": "1.0.0",
+  "type": "module",
+  "description": "Casio fx-999CN CW style scientific calculator for phones (PWA)",
+  "scripts": {
+    "build": "tsc -p tsconfig.app.json && node scripts/copy-vendor.mjs",
+    "test": "tsc -p tsconfig.test.json && node scripts/prepare-test.mjs && node dist-test/tests/engine.test.js && node dist-test/tests/apps.test.js",
+    "test:e2e": "node scripts/functional.mjs",
+    "test:features": "node scripts/features.mjs",
+    "check:layout": "node scripts/layout-check.mjs",
+    "typecheck": "tsc -p tsconfig.app.json --noEmit",
+    "serve": "node scripts/serve.mjs"
+  },
+  "dependencies": {
+    "decimal.js": "^10.4.3",
+    "fraction.js": "^4.3.7",
+    "katex": "^0.16.11",
+    "preact": "^10.25.4"
+  },
+  "devDependencies": {
+    "@types/node": "^22.10.2",
+    "playwright-core": "^1.65.2",
+    "typescript": "^5.6.3"
+  }
+}
