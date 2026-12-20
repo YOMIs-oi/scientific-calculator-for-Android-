@@ -29,7 +29,10 @@ export function matAdd(a: Mat, b: Mat): Mat {
   return a.map((row, i) => row.map((x, j) => add(x, b[i][j])))
 }
 export function matSub(a: Mat, b: Mat): Mat {
-  return matAdd(a, matScale(b, num(-1)))
+  const [ra, ca] = shape(a)
+  const [rb, cb] = shape(b)
+  if (ra !== rb || ca !== cb) throw dimError()
+  return a.map((row, i) => row.map((x, j) => sub(x, b[i][j])))
 }
 export function matScale(a: Mat, k: Num): Mat {
   return a.map((row) => row.map((x) => mul(x, k)))
@@ -140,8 +143,7 @@ export function matRef(a: Mat): Mat {
     ;[m[i], m[row]] = [m[row], m[i]]
     const p = m[row][lead]
     for (let k = 0; k < c; k++) m[row][k] = div(m[row][k], p)
-    for (let i2 = 0; i2 < r; i2++) {
-      if (i2 === row) continue
+    for (let i2 = row + 1; i2 < r; i2++) {
       const f = m[i2][lead]
       if (isZero(f)) continue
       for (let k = 0; k < c; k++) m[i2][k] = sub(m[i2][k], mul(f, m[row][k]))
@@ -152,7 +154,31 @@ export function matRef(a: Mat): Mat {
 }
 
 export function matRref(a: Mat): Mat {
-  return matRef(a)
+  const m = matCopy(a)
+  const [r, c] = shape(m)
+  let lead = 0
+  for (let row = 0; row < r && lead < c; row++) {
+    let i = row
+    while (isZero(m[i][lead])) {
+      i++
+      if (i === r) {
+        i = row
+        lead++
+        if (lead === c) return m
+      }
+    }
+    ;[m[i], m[row]] = [m[row], m[i]]
+    const p = m[row][lead]
+    for (let k = 0; k < c; k++) m[row][k] = div(m[row][k], p)
+    for (let i2 = 0; i2 < r; i2++) {
+      if (i2 === row) continue
+      const f = m[i2][lead]
+      if (isZero(f)) continue
+      for (let k = 0; k < c; k++) m[i2][k] = sub(m[i2][k], mul(f, m[row][k]))
+    }
+    lead++
+  }
+  return m
 }
 
 export function matAugment(a: Mat, b: Mat): Mat {

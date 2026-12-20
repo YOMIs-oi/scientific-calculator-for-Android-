@@ -117,6 +117,7 @@ const FUNC_NAMES = new Set([
 export function parse(src: string): Expr {
   const toks = tokenize(src)
   let p = 0
+  let inAbs = 0
   const peek = (): Token => toks[p]
   const next = (): Token => toks[p++]
   const isOp = (v: string) => peek().t === 'op' && peek().v === v
@@ -132,7 +133,7 @@ export function parse(src: string): Expr {
 
   function expr(): Expr {
     let a = addExpr()
-    const cmpOps = ['=', '≠', '<=', '>=', '<', '>', '≤', '≥']
+    const cmpOps = ['=', '≠', '!=', '<=', '>=', '<', '>', '≤', '≥']
     if (peek().t === 'op' && cmpOps.includes(peek().v)) {
       const op = next().v
       a = { t: 'cmp', op, a, b: addExpr() }
@@ -147,7 +148,7 @@ export function parse(src: string): Expr {
 
   function startsPrimary(t: Token): boolean {
     if (t.t === 'num' || t.t === 'id') return true
-    if (t.t === 'op' && (t.v === '(' || t.v === '√' || t.v === '∛' || t.v === '|')) return true
+    if (t.t === 'op' && (t.v === '(' || t.v === '√' || t.v === '∛' || (t.v === '|' && inAbs === 0))) return true
     return false
   }
 
@@ -255,7 +256,13 @@ export function parse(src: string): Expr {
       if (t.v === '(') { const e = seq(); expect(')'); return e }
       if (t.v === '√') return { t: 'call', name: 'sqrt', args: [unary()] }
       if (t.v === '∛') return { t: 'call', name: 'cbrt', args: [unary()] }
-      if (t.v === '|') { const e = seq(); expect('|'); return { t: 'call', name: 'Abs', args: [e] } }
+      if (t.v === '|') {
+        inAbs++
+        const e = seq()
+        inAbs--
+        expect('|')
+        return { t: 'call', name: 'Abs', args: [e] }
+      }
       throw syntaxError('表达式不完整')
     }
     if (t.t === 'id') {
@@ -267,7 +274,7 @@ export function parse(src: string): Expr {
       if (name === 'Ans') return { t: 'var', name: 'Ans' }
       if (name === 'Ran#') return { t: 'call', name: 'Ran#', args: [] }
       if (name.startsWith('@')) return { t: 'num', n: constantValue(name.slice(1)) }
-      if (MAT_NAMES.includes(name as any) || VCT_NAMES.includes(name as any)) return { t: 'var', name }
+      if (name === 'MatAns' || MAT_NAMES.includes(name as any) || VCT_NAMES.includes(name as any)) return { t: 'var', name }
       if (isOp('(')) {
         next()
         const args: Expr[] = []
@@ -318,6 +325,10 @@ export function evaluate(e: Expr, ctx: Ctx): Value {
     case 'num': return numV(e.n)
     case 'var': {
       if (e.name === 'Ans') return numV(ctx.ans)
+      if (e.name === 'MatAns') {
+        if (!ctx.matAns) throw new CalcError('Argument', 'MatAns 未定义')
+        return { k: 'mat', m: ctx.matAns }
+      }
       if (MAT_NAMES.includes(e.name as any)) {
         const m = ctx.matrices[e.name]
         if (!m) throw new CalcError('Argument', '矩阵未定义')
@@ -352,9 +363,12 @@ export function evaluate(e: Expr, ctx: Ctx): Value {
       }
     }
     case 'dms': {
-      let total = asNum(evaluate(e.a, ctx))
+      const d = asNum(evaluate(e.a, ctx))
+      const isNeg = isReal(d) && d.re.isNegative()
+      let total = isNeg ? neg(d) : d
       if (e.b) total = add(total, div(asNum(evaluate(e.b, ctx)), num(60)))
       if (e.c) total = add(total, div(asNum(evaluate(e.c, ctx)), num(3600)))
+      if (isNeg) total = neg(total)
       return numV(degToMode(total, ctx.angle))
     }
     case 'assign': {
@@ -372,10 +386,13 @@ export function evaluate(e: Expr, ctx: Ctx): Value {
       const b = asNum(evaluate(e.b, ctx))
       const eps = 1e-14
       const eq = equals(a, b, eps)
+      if (e.op !== '=' && e.op !== '≠' && e.op !== '!=' && (!isReal(a) || !isReal(b))) {
+        throw mathError()
+      }
       let r = false
       switch (e.op) {
         case '=': r = eq; break
-        case '≠': r = !eq; break
+        case '≠': case '!=': r = !eq; break
         case '<': r = a.re.lt(b.re); break
         case '>': r = a.re.gt(b.re); break
         case '<=': case '≤': r = a.re.lte(b.re); break
@@ -490,8 +507,11 @@ function evalCall(name: string, args: Expr[], ctx: Ctx): Value {
     Sign: signNum,
   }
   if (simple[name]) {
-    if (name === 'sqrt' && isReal(n(0)) && n(0).re.isNegative() && !ctx.complex) throw mathError()
-    return numV(simple[name](n(0)))
+    const arg0 = n(0)
+    if (name === 'sqrt' && isReal(arg0) && arg0.re.isNegative() && !ctx.complex) throw mathError()
+    if (name === 'acosh' && isReal(arg0) && arg0.re.lt(1) && !ctx.complex) throw mathError()
+    if (name === 'atanh' && isReal(arg0) && arg0.re.abs().gte(1) && !ctx.complex) throw mathError()
+    return numV(simple[name](arg0))
   }
 
   switch (name) {
@@ -500,7 +520,11 @@ function evalCall(name: string, args: Expr[], ctx: Ctx): Value {
       return numV(log10(n(0)))
     case 'Ran#': return numV(random())
     case 'root': return numV(root(n(0), n(1)))
-    case 'mixed': return numV(add(n(0), div(n(1), n(2))))
+    case 'mixed': {
+      const w = n(0)
+      const frac = div(n(1), n(2))
+      return numV(isReal(w) && w.re.isNegative() ? sub(w, frac) : add(w, frac))
+    }
     case 'nPr': return numV(permutation(n(0), n(1)))
     case 'nCr': return numV(combination(n(0), n(1)))
     case 'GCD': return numV(gcdNum(n(0), n(1)))
@@ -508,8 +532,14 @@ function evalCall(name: string, args: Expr[], ctx: Ctx): Value {
     case 'MOD': return numV(modNum(n(0), n(1)))
     case 'Round': return numV(roundNum(n(0), vals.length > 1 ? n(1).re.toNumber() : 0))
     case 'Rnd': return numV(roundToSig(n(0), 10))
-    case 'Min': return numV(vals.map(asNum).reduce((a, b) => (a.re.lte(b.re) ? a : b)))
-    case 'Max': return numV(vals.map(asNum).reduce((a, b) => (a.re.gte(b.re) ? a : b)))
+    case 'Min': {
+      if (!vals.length) throw new CalcError('Argument', '参数不足')
+      return numV(vals.map(asNum).reduce((a, b) => (a.re.lte(b.re) ? a : b)))
+    }
+    case 'Max': {
+      if (!vals.length) throw new CalcError('Argument', '参数不足')
+      return numV(vals.map(asNum).reduce((a, b) => (a.re.gte(b.re) ? a : b)))
+    }
     case 'RanInt#': {
       const a = Math.ceil(n(0).re.toNumber())
       const b = Math.floor(n(1).re.toNumber())
@@ -517,22 +547,25 @@ function evalCall(name: string, args: Expr[], ctx: Ctx): Value {
       return numV(num(a + Math.floor(ctx.rng() * (b - a + 1))))
     }
     case 'DMS': {
-      let t = n(0)
+      const d = n(0)
+      const isNeg = isReal(d) && d.re.isNegative()
+      let t = isNeg ? neg(d) : d
       if (vals[1]) t = add(t, div(n(1), num(60)))
       if (vals[2]) t = add(t, div(n(2), num(3600)))
+      if (isNeg) t = neg(t)
       return numV(degToMode(t, ctx.angle))
     }
     case 'det':
-      if (vals[0].k !== 'mat') throw new CalcError('Argument')
+      if (!vals[0] || vals[0].k !== 'mat') throw new CalcError('Argument')
       return numV(matDet(vals[0].m))
     case 'Trn':
-      if (vals[0].k !== 'mat') throw new CalcError('Argument')
+      if (!vals[0] || vals[0].k !== 'mat') throw new CalcError('Argument')
       return { k: 'mat', m: matT(vals[0].m) }
     case 'Ref':
-      if (vals[0].k !== 'mat') throw new CalcError('Argument')
+      if (!vals[0] || vals[0].k !== 'mat') throw new CalcError('Argument')
       return { k: 'mat', m: matRef(vals[0].m) }
     case 'Rref':
-      if (vals[0].k !== 'mat') throw new CalcError('Argument')
+      if (!vals[0] || vals[0].k !== 'mat') throw new CalcError('Argument')
       return { k: 'mat', m: matRref(vals[0].m) }
     case 'Identity': {
       const k = n(0).re.toNumber()
@@ -540,20 +573,20 @@ function evalCall(name: string, args: Expr[], ctx: Ctx): Value {
       return { k: 'mat', m: identity(k) }
     }
     case 'Augment': {
-      if (vals[0].k !== 'mat' || vals[1].k !== 'mat') throw new CalcError('Argument')
+      if (!vals[0] || !vals[1] || vals[0].k !== 'mat' || vals[1].k !== 'mat') throw new CalcError('Argument')
       return { k: 'mat', m: matAugment(vals[0].m, vals[1].m) }
     }
     case 'Dot':
-      if (vals[0].k !== 'vec' || vals[1].k !== 'vec') throw new CalcError('Argument')
+      if (!vals[0] || !vals[1] || vals[0].k !== 'vec' || vals[1].k !== 'vec') throw new CalcError('Argument')
       return numV(dot(vals[0].v, vals[1].v))
     case 'Cross':
-      if (vals[0].k !== 'vec' || vals[1].k !== 'vec') throw new CalcError('Argument')
+      if (!vals[0] || !vals[1] || vals[0].k !== 'vec' || vals[1].k !== 'vec') throw new CalcError('Argument')
       return { k: 'vec', v: cross(vals[0].v, vals[1].v) }
     case 'UnitV':
-      if (vals[0].k !== 'vec') throw new CalcError('Argument')
+      if (!vals[0] || vals[0].k !== 'vec') throw new CalcError('Argument')
       return { k: 'vec', v: unit(vals[0].v) }
     case 'Angle':
-      if (vals[0].k !== 'vec' || vals[1].k !== 'vec') throw new CalcError('Argument')
+      if (!vals[0] || !vals[1] || vals[0].k !== 'vec' || vals[1].k !== 'vec') throw new CalcError('Argument')
       return numV(angleBetween(vals[0].v, vals[1].v, ctx.angle))
     default:
       throw new CalcError('Argument', `未知函数 ${name}`)
@@ -583,6 +616,7 @@ function conversion(args: Expr[], ctx: Ctx): Value {
 }
 
 function polRec(name: string, args: Expr[], ctx: Ctx): Value {
+  if (args.length < 2) throw new CalcError('Argument', '参数不足')
   const a = asNum(evaluate(args[0], ctx))
   const b = asNum(evaluate(args[1], ctx))
   if (name === 'Pol') {
@@ -593,88 +627,135 @@ function polRec(name: string, args: Expr[], ctx: Ctx): Value {
     return numV(r)
   }
   const rad = toRad(b.re, ctx.angle)
-  ctx.vars['x'] = num(a.re.mul(Decimal.cos(rad)))
-  ctx.vars['y'] = num(a.re.mul(Decimal.sin(rad)))
-  return numV(a)
+  const x = num(a.re.mul(Decimal.cos(rad)))
+  const y = num(a.re.mul(Decimal.sin(rad)))
+  ctx.vars['x'] = x
+  ctx.vars['y'] = y
+  return numV(x)
 }
 
 function diff(args: Expr[], ctx: Ctx): Value {
+  if (args.length < 2) throw new CalcError('Argument', '求导需要 2 个参数')
   const at = asNum(evaluate(args[1], ctx))
   const x0 = at.re.toNumber()
-  const f = (x: number): number => {
-    ctx.vars['x'] = num(x)
-    return asNum(evaluate(args[0], ctx)).re.toNumber()
+  const savedX = ctx.vars['x']
+  try {
+    const f = (x: number): number => {
+      ctx.vars['x'] = num(x)
+      return asNum(evaluate(args[0], ctx)).re.toNumber()
+    }
+    const h = 1e-5 * Math.max(1, Math.abs(x0))
+    const d1 = (f(x0 + h) - f(x0 - h)) / (2 * h)
+    const h2 = h / 2
+    const d2 = (f(x0 + h2) - f(x0 - h2)) / (2 * h2)
+    return numV(sanitize(num((4 * d2 - d1) / 3)))
+  } finally {
+    ctx.vars['x'] = savedX
   }
-  const h = 1e-5 * Math.max(1, Math.abs(x0))
-  const d1 = (f(x0 + h) - f(x0 - h)) / (2 * h)
-  const h2 = h / 2
-  const d2 = (f(x0 + h2) - f(x0 - h2)) / (2 * h2)
-  return numV(num((4 * d2 - d1) / 3))
 }
 
 function integral(args: Expr[], ctx: Ctx): Value {
+  if (args.length < 3) throw new CalcError('Argument', '积分需要 3 个参数')
   const a = asNum(evaluate(args[1], ctx)).re.toNumber()
   const b = asNum(evaluate(args[2], ctx)).re.toNumber()
-  const f = (x: number): number => {
-    ctx.vars['x'] = num(x)
-    return asNum(evaluate(args[0], ctx)).re.toNumber()
+  if (!Number.isFinite(a) || !Number.isFinite(b)) throw mathError()
+  if (a === b) return numV(ZERO())
+  const savedX = ctx.vars['x']
+  try {
+    const f = (x: number): number => {
+      ctx.vars['x'] = num(x)
+      return asNum(evaluate(args[0], ctx)).re.toNumber()
+    }
+    const simpson = (lo: number, hi: number, n: number): number => {
+      const h = (hi - lo) / n
+      let s = f(lo) + f(hi)
+      for (let i = 1; i < n; i++) s += f(lo + i * h) * (i % 2 ? 4 : 2)
+      return (s * h) / 3
+    }
+    let n = 64
+    let prev = simpson(a, b, n)
+    for (let k = 0; k < 8; k++) {
+      n *= 2
+      const cur = simpson(a, b, n)
+      if (!Number.isFinite(cur)) throw mathError()
+      if (Math.abs(cur - prev) < 1e-11 * Math.max(1, Math.abs(cur))) return numV(sanitize(num(cur)))
+      prev = cur
+    }
+    return numV(sanitize(num(prev)))
+  } finally {
+    ctx.vars['x'] = savedX
   }
-  const simpson = (lo: number, hi: number, n: number): number => {
-    const h = (hi - lo) / n
-    let s = f(lo) + f(hi)
-    for (let i = 1; i < n; i++) s += f(lo + i * h) * (i % 2 ? 4 : 2)
-    return (s * h) / 3
-  }
-  let n = 64
-  let prev = simpson(a, b, n)
-  for (let k = 0; k < 8; k++) {
-    n *= 2
-    const cur = simpson(a, b, n)
-    if (Math.abs(cur - prev) < 1e-11 * Math.max(1, Math.abs(cur))) return numV(num(cur))
-    prev = cur
-  }
-  return numV(num(prev))
 }
 
 function series(args: Expr[], ctx: Ctx, kind: 'sum' | 'product'): Value {
+  if (args.length < 3) throw new CalcError('Argument', '需要 3 个参数')
   const from = asNum(evaluate(args[1], ctx)).re.toNumber()
   const to = asNum(evaluate(args[2], ctx)).re.toNumber()
   if (!Number.isInteger(from) || !Number.isInteger(to)) throw mathError()
   if (to - from > 100000) throw mathError()
-  let acc = kind === 'sum' ? ZERO() : ONE()
-  for (let i = from; i <= to; i++) {
-    ctx.vars['x'] = num(i)
-    const v = asNum(evaluate(args[0], ctx))
-    acc = kind === 'sum' ? add(acc, v) : mul(acc, v)
+  const savedX = ctx.vars['x']
+  try {
+    let acc = kind === 'sum' ? ZERO() : ONE()
+    for (let i = from; i <= to; i++) {
+      ctx.vars['x'] = num(i)
+      const v = asNum(evaluate(args[0], ctx))
+      acc = kind === 'sum' ? add(acc, v) : mul(acc, v)
+    }
+    return numV(sanitize(acc))
+  } finally {
+    ctx.vars['x'] = savedX
   }
-  return numV(sanitize(acc))
 }
 
 function solveCall(args: Expr[], ctx: Ctx): Value {
+  if (args.length < 1) throw new CalcError('Argument', '需要方程参数')
   const guess = args[1] ? asNum(evaluate(args[1], ctx)).re.toNumber() : 0
   const eq = args[0]
+  const target: Expr = eq.t === 'cmp' && eq.op === '=' ? { t: 'bin', op: '−', a: eq.a, b: eq.b } : eq
+  const savedX = ctx.vars['x']
   const f = (x: number): number => {
     ctx.vars['x'] = num(x)
-    return asNum(evaluate(eq, ctx)).re.toNumber()
+    return asNum(evaluate(target, ctx)).re.toNumber()
   }
-  const r = newton(f, guess)
-  ctx.vars['x'] = num(r)
-  return numV(num(r))
+  try {
+    const r = newton(f, guess)
+    ctx.vars['x'] = num(r)
+    return numV(sanitize(num(r)))
+  } catch (e) {
+    ctx.vars['x'] = savedX
+    throw e
+  }
 }
 
 export function newton(f: (x: number) => number, guess: number): number {
-  let x = guess
-  for (let i = 0; i < 100; i++) {
-    const fx = f(x)
-    if (!Number.isFinite(fx)) break
-    if (Math.abs(fx) < 1e-13) return x
-    const h = 1e-6 * Math.max(1, Math.abs(x))
-    const dfx = (f(x + h) - f(x - h)) / (2 * h)
-    if (!Number.isFinite(dfx) || Math.abs(dfx) < 1e-15) break
-    const nx = x - fx / dfx
-    if (!Number.isFinite(nx)) break
-    if (Math.abs(nx - x) < 1e-13 * Math.max(1, Math.abs(nx))) return nx
-    x = nx
+  const tryStart = (x0: number): number | null => {
+    let x = x0
+    for (let i = 0; i < 120; i++) {
+      let fx: number
+      try { fx = f(x) } catch { return null }
+      if (!Number.isFinite(fx)) return null
+      if (Math.abs(fx) < 1e-12) return x
+      const h = 1e-6 * Math.max(1, Math.abs(x))
+      let f1: number, f2: number
+      try { f1 = f(x + h); f2 = f(x - h) } catch { return null }
+      const dfx = (f1 - f2) / (2 * h)
+      if (!Number.isFinite(dfx) || Math.abs(dfx) < 1e-14) return null
+      const nx = x - fx / dfx
+      if (!Number.isFinite(nx)) return null
+      if (Math.abs(nx - x) < 1e-13 * Math.max(1, Math.abs(nx))) {
+        let fnx: number
+        try { fnx = f(nx) } catch { return null }
+        if (Number.isFinite(fnx) && Math.abs(fnx) < 1e-7) return nx
+        return null
+      }
+      x = nx
+    }
+    return null
+  }
+  const starts = [guess, guess + 0.1, guess - 0.1, guess + 1, guess - 1, 1, -1]
+  for (const s of starts) {
+    const r = tryStart(s)
+    if (r !== null) return r
   }
   throw mathError('无法求解')
 }

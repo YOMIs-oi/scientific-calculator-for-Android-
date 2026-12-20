@@ -150,7 +150,9 @@ export function invNormCdf(p: number): number {
   // one Halley refinement
   const e = normCdf(x) - p
   const u = e * Math.sqrt(2 * Math.PI) * Math.exp(x * x / 2)
-  return x - u / (1 + x * u / 2)
+  if (!Number.isFinite(u)) return x
+  const refined = x - u / (1 + x * u / 2)
+  return Number.isFinite(refined) ? refined : x
 }
 
 export function binomPdf(x: number, N: number, p: number): number {
@@ -202,17 +204,20 @@ export function distCompute(kind: DistKind, p: Record<string, number>): DistResu
 export function validateDist(kind: DistKind, p: Record<string, number>): string | null {
   switch (kind) {
     case 'binomPd': case 'binomCd':
-      if (!Number.isInteger(p.N) || p.N < 0) return 'N 必须是非负整数'
-      if (p.p < 0 || p.p > 1) return 'p 必须在 0 到 1 之间'
-      if (p.x < 0 || p.x > p.N) return 'x 必须在 0 到 N 之间'
+      if (!Number.isInteger(p.N) || p.N < 0 || p.N > 1000000) return 'N 必须是非负整数（≤ 10⁶）'
+      if (!Number.isFinite(p.p) || p.p < 0 || p.p > 1) return 'p 必须在 0 到 1 之间'
+      if (!Number.isFinite(p.x) || p.x < 0 || p.x > p.N) return 'x 必须在 0 到 N 之间'
+      if (kind === 'binomPd' && !Number.isInteger(p.x)) return '二项概率密度要求 x 为整数'
       return null
     case 'normPd': case 'normCd': case 'invNorm':
-      if (!(p.sigma > 0)) return 'σ 必须大于 0'
-      if (kind === 'invNorm' && (p.area < 0 || p.area > 1)) return '区域必须在 0 到 1 之间'
+      if (!Number.isFinite(p.mu) || !Number.isFinite(p.sigma) || !(p.sigma > 0)) return 'σ 必须大于 0'
+      if (kind === 'normPd' && !Number.isFinite(p.x)) return 'x 无效'
+      if (kind === 'normCd' && (!Number.isFinite(p.lower) || !Number.isFinite(p.upper))) return '上下限无效'
+      if (kind === 'invNorm' && (!Number.isFinite(p.area) || p.area <= 0 || p.area >= 1)) return '区域必须在 (0, 1) 开区间内'
       return null
     case 'poisPd': case 'poisCd':
-      if (!(p.lambda > 0)) return 'λ 必须大于 0'
-      if (p.x < 0 || !Number.isInteger(p.x)) return 'x 必须是非负整数'
+      if (!Number.isFinite(p.lambda) || !(p.lambda > 0)) return 'λ 必须大于 0'
+      if (!Number.isInteger(p.x) || p.x < 0 || p.x > 1000000) return 'x 必须是非负整数（≤ 10⁶）'
       return null
   }
 }

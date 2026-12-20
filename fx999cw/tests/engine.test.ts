@@ -209,5 +209,45 @@ describe('formatting', () => {
   it('supports mixed fractions', () => {
     expect(run('7÷3', { fraction: 'mixed' })).toBe('2 1/3')
     expect(run('7÷3')).toBe('7/3')
+    expect(run('mixed(-2,1,3)')).toBe('-7/3')
+  })
+
+  it('fixes absolute value, !=, Fix/Sci/separators, trig zeros, DMS, and calculus variable preservation', () => {
+    expect(run('|-5|')).toBe('5')
+    expect(run('2|-3|+|-4|')).toBe('10')
+    expect(run('1!=2')).toBe('真')
+    expect(run('2!=2')).toBe('假')
+    expect(run('sin(180)')).toBe('0')
+    expect(run('cos(90)')).toBe('0')
+    expect(run('5', { display: 'Fix', digits: 2 })).toBe('5.00')
+    expect(run('10000', { digitSeparator: true })).toBe('10,000')
+    expect(run('5', { display: 'Sci', digits: 3 })).toBe('5×10⁰')
+    expect(run('DMS(-30,15,0)')).toBe('-30.25')
+    // Complex inverse trig (Rad mode)
+    const as = run('asin(i)', { angle: 'Rad', complex: true })
+    expect(as).toContain('0.881373587i')
+    const at = run('atan(2i)', { angle: 'Rad', complex: true })
+    expect(at).toContain('1.570796327')
+    expect(at).toContain('0.5493061443i')
+    // Calculus preserves user variable x and Solve handles equations & zero-derivative start
+    const c = calc()
+    c.eval('7→x')
+    expect(c.eval('d/dx(x²,3)').fmt.text).toBe('6')
+    expect(c.eval('∫(x²,0,1)').fmt.text).toBe('0.3333333333')
+    expect(c.eval('Σ(x,1,4)').fmt.text).toBe('10')
+    expect(c.ctx.vars['x'].re.toNumber()).toBe(7)
+    expect(c.eval('Solve(x²=4,0)').fmt.text).toBe('2')
+    // Rec returns x and sets x, y
+    const rec = c.eval('Rec(2,60)')
+    expect(rec.fmt.text).toBe('1')
+    expect(c.ctx.vars['y'].re.toNumber()).toBeCloseTo(Math.sqrt(3), 6)
+    // MatAns works in expressions
+    c.ctx.matrices['MatA'] = [[num(1), num(2)], [num(3), num(4)]]
+    c.eval('MatA×2')
+    expect(c.eval('det(MatAns)').fmt.text).toBe('-8')
+    // Missing args return clean errors instead of throwing TypeError
+    expectError('Integral(x²)')
+    expectError('Diff(x²)')
+    expectError('det()')
   })
 })

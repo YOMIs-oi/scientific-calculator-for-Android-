@@ -1,5 +1,5 @@
 /* fx-999CN CW offline cache */
-const VERSION = 'kxjsq-v15'
+const VERSION = 'kxjsq-v19'
 const SHELL = [
   './',
   './index.html',
@@ -28,17 +28,14 @@ self.addEventListener('fetch', (event) => {
   const url = new URL(req.url)
   if (url.origin !== self.location.origin) return
   event.respondWith(
-    caches.match(req).then((cached) => {
-      if (cached) return cached
-      return fetch(req)
-        .then((res) => {
-          if (res.ok && (url.pathname.endsWith('.js') || url.pathname.endsWith('.css') || url.pathname.endsWith('.mjs') || url.pathname.endsWith('.woff2'))) {
-            const copy = res.clone()
-            caches.open(VERSION).then((c) => c.put(req, copy))
-          }
-          return res
-        })
-        .catch(() => caches.match('./index.html').then((r) => r ?? Response.error()))
-    }),
+    fetch(req)
+      .then((res) => {
+        if (res.ok) {
+          const copy = res.clone()
+          caches.open(VERSION).then((c) => c.put(req, copy))
+        }
+        return res
+      })
+      .catch(() => caches.match(req).then((cached) => cached ?? caches.match('./index.html').then((r) => r ?? Response.error()))),
   )
 })

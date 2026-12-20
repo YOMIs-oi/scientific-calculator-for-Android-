@@ -16,10 +16,14 @@ export function parseBase(text: string, base: Base): number {
   let sign = 1
   let body = t
   if (body.startsWith('-')) { sign = -1; body = body.slice(1) }
+  if (!body) return NaN
   let value: number
   if (base === 10) {
     if (!/^\d+$/.test(body)) return NaN
     value = Number(body)
+    const signed = sign * value
+    if (!Number.isSafeInteger(signed) || signed < -2147483648 || signed > 2147483647) return NaN
+    return signed | 0
   } else if (base === 16) {
     if (!/^[0-9a-fA-F]+$/.test(body)) return NaN
     value = parseInt(body, 16)
@@ -30,9 +34,9 @@ export function parseBase(text: string, base: Base): number {
     if (!/^[01]+$/.test(body)) return NaN
     value = parseInt(body, 2)
   }
-  const signed = value >>> 0
-  if (signed > 0xffffffff) return NaN
-  return (sign * (signed > 0x7fffffff ? signed - 0x100000000 : signed)) | 0
+  if (!Number.isSafeInteger(value) || value < 0 || value > 0xffffffff) return NaN
+  const signed32 = value > 0x7fffffff ? value - 0x100000000 : value
+  return (sign * signed32) | 0
 }
 
 export function toBin32(v: number): string {
@@ -70,4 +74,119 @@ export function baseOp(op: 'and' | 'or' | 'xor' | 'xnor' | 'not' | 'neg', a: num
 
 export function inRange(v: number): boolean {
   return Number.isInteger(v) && v >= -2147483648 && v <= 2147483647
+}
+
+type BTok = { t: 'num'; v: string } | { t: 'op'; v: string } | { t: 'lp' } | { t: 'rp' }
+
+function tokenizeBase(src: string): BTok[] {
+  const out: BTok[] = []
+  const s = src.replace(/×/g, '*').replace(/÷/g, '/').replace(/−/g, '-')
+  const lower = s.toLowerCase()
+  let i = 0
+  while (i < s.length) {
+    const c = s[i]
+    if (/\s/.test(c)) { i++; continue }
+    if (c === '(') { out.push({ t: 'lp' }); i++; continue }
+    if (c === ')') { out.push({ t: 'rp' }); i++; continue }
+    if (/[+\-*/]/.test(c)) { out.push({ t: 'op', v: c }); i++; continue }
+    const words = ['xnor', 'xor', 'and', 'or', 'not', 'neg']
+    const w = words.find((x) => lower.startsWith(x, i) && !/[0-9A-Za-z]/.test(s[i + x.length] ?? ''))
+    if (w) {
+      out.push({ t: 'op', v: w })
+      i += w.length
+      continue
+    }
+    if (/[0-9A-Fa-f]/.test(c)) {
+      let j = i
+      while (j < s.length && /[0-9A-Fa-f]/.test(s[j])) j++
+      out.push({ t: 'num', v: s.slice(i, j) })
+      i = j
+      continue
+    }
+    throw new Error(`无法识别：${c}`)
+  }
+  return out
+}
+
+/** Evaluate a 32-bit integer expression in the given base (supports +, -, *, /, and, or, xor, xnor, not, neg). */
+export function evalBaseExpr(src: string, base: Base): number {
+  const toks = tokenizeBase(src)
+  let p = 0
+  const peek = () => toks[p]
+  const parseOr = (): number => {
+    let v = parseXor()
+    while (peek()?.t === 'op' && (peek() as any).v === 'or') { p++; v = (v | parseXor()) | 0 }
+    return v
+  }
+  const parseXor = (): number => {
+    let v = parseAnd()
+    while (peek()?.t === 'op' && ((peek() as any).v === 'xor' || (peek() as any).v === 'xnor')) {
+      const op = (peek() as any).v
+      p++
+      const r = parseAnd()
+      v = op === 'xor' ? (v ^ r) | 0 : (~(v ^ r)) | 0
+    }
+    return v
+  }
+  const parseAnd = (): number => {
+    let v = parseAdd()
+    while (peek()?.t === 'op' && (peek() as any).v === 'and') { p++; v = (v & parseAdd()) | 0 }
+    return v
+  }
+  const parseAdd = (): number => {
+    let v = parseMul()
+    while (peek()?.t === 'op' && ((peek() as any).v === '+' || (peek() as any).v === '-')) {
+      const op = (peek() as any).v
+      p++
+      const r = parseMul()
+      v = (op === '+' ? v + r : v - r) | 0
+    }
+    return v
+  }
+  const parseMul = (): number => {
+    let v = parseUnary()
+    while (peek()?.t === 'op' && ((peek() as any).v === '*' || (peek() as any).v === '/')) {
+      const op = (peek() as any).v
+      p++
+      const r = parseUnary()
+      if (op === '/') {
+        if (r === 0) throw new Error('不能除以 0')
+        v = Math.trunc(v / r) | 0
+      } else {
+        v = Math.imul(v, r) | 0
+      }
+    }
+    return v
+  }
+  const parseUnary = (): number => {
+    const t = peek()
+    if (t?.t === 'op') {
+      if (t.v === '+') { p++; return parseUnary() | 0 }
+      if (t.v === '-') { p++; return (-parseUnary()) | 0 }
+      if (t.v === 'not') { p++; return (~parseUnary()) | 0 }
+      if (t.v === 'neg') { p++; return (-parseUnary()) | 0 }
+    }
+    return parseAtom()
+  }
+  const parseAtom = (): number => {
+    const t = peek()
+    if (!t) throw new Error('表达式不完整')
+    if (t.t === 'lp') {
+      p++
+      const v = parseOr()
+      if (peek()?.t !== 'rp') throw new Error('缺少右括号')
+      p++
+      return v
+    }
+    if (t.t === 'num') {
+      p++
+      const v = parseBase(t.v, base)
+      if (!Number.isFinite(v)) throw new Error(`非法或超出范围的 ${base} 进制数字`)
+      return v
+    }
+    throw new Error('表达式不完整')
+  }
+  const v = parseOr()
+  if (p < toks.length) throw new Error('多余内容')
+  return v | 0
 }

@@ -1,7 +1,7 @@
 import { useEffect, useMemo, useRef, useState } from 'preact/hooks'
 import { Calculator, Settings, Formatted, Value, CONSTANTS, UNIT_CONVERSIONS, VAR_NAMES, MAT_NAMES, VCT_NAMES } from '../engine/index.js'
 import { Keypad, KeyDef } from './Keypad.js'
-import { RichInput, isInTemplateField, richToDisplay, richToExpression, richBackspace, moveRichCursor } from './rich.js'
+import { RichInput, isInTemplateField, richToDisplay, richToExpression, richBackspace, moveRichCursor, nextRichField } from './rich.js'
 import { MathBlock } from './common.js'
 
 interface Props {
@@ -10,6 +10,8 @@ interface Props {
   applySettings: (s: Partial<Settings>) => void
   onHome: () => void
   toast: (msg: string) => void
+  persist?: () => void
+  setBackHandler?: (fn: (() => boolean) | null) => void
   complexMode?: boolean
 }
 
@@ -119,7 +121,23 @@ export function CalcApp(props: Props) {
     lastValue: Value | null
   } | null>(null)
 
-  const history = calc.history.slice(-2)
+  const sheetRef = useRef<Sheet>(null)
+  sheetRef.current = sheet
+
+  useEffect(() => {
+    props.setBackHandler?.(() => {
+      if (sheetRef.current !== null) {
+        setSheet(null)
+        return true
+      }
+      return false
+    })
+    return () => { props.setBackHandler?.(null) }
+  }, [])
+
+  const prevHistoryEntry = result
+    ? (calc.history.length >= 2 ? calc.history[calc.history.length - 2] : null)
+    : (calc.history.length >= 1 ? calc.history[calc.history.length - 1] : null)
 
   const setEd = (text: string, pos: number) => {
     inputRef.current = text
@@ -147,16 +165,18 @@ export function CalcApp(props: Props) {
     const entry = calc.history[idx]
     if (!entry) return
     setEd(entry.input, entry.input.length)
-    const preview: Formatted = { text: entry.text, latex: entry.latex, kind: 'num' }
+    const preview: Formatted = { text: entry.text, latex: entry.latex, kind: entry.value?.k ?? 'num' }
     resultRef.current = preview
     errorRef.current = null
     setResult(preview)
     setError(null)
     setSpecial(null)
+    setSd(false)
+    setDms(false)
     histIdxRef.current = idx
     historyModeRef.current = true
     setHistIdx(idx)
-    calc.lastValue = null
+    calc.lastValue = entry.value ?? null
   }
 
   const navigateHistory = (dir: -1 | 1) => {
@@ -208,10 +228,18 @@ export function CalcApp(props: Props) {
     draftRef.current = null
   }
 
-  const insertText = (text: string, back = 0) => {
+  const insertText = (text: string, back = 0, replaceAll = false) => {
     let base = inputRef.current
     let at = cursorRef.current
-    if (historyModeRef.current) {
+    if (replaceAll) {
+      base = ''
+      at = 0
+      leaveHistory()
+      resetResult()
+      setSd(false)
+      setDms(false)
+      calc.lastValue = null
+    } else if (historyModeRef.current) {
       // 从历史结果继续编辑：保留算式，只清掉历史结果预览
       historyModeRef.current = false
       histIdxRef.current = null
@@ -222,10 +250,10 @@ export function CalcApp(props: Props) {
       setDms(false)
       calc.lastValue = null
     } else if (resultRef.current || errorRef.current) {
-      const isOp = /^[+\-−×÷^)]/.test(text)
+      const isOp = /^[+\-−×÷^²³!%∠]|^(⁻¹|ˣ√|nPr|nCr)/.test(text)
       if (isOp && resultRef.current) {
         base = 'Ans'
-        at = 4
+        at = 3
       } else {
         base = ''
         at = 0
@@ -281,12 +309,13 @@ export function CalcApp(props: Props) {
       setSpecial(null)
       setSd(false)
       setDms(false)
+      props.persist?.()
     }
   }
 
-  const reformat = () => {
+  const reformat = (nextSd = sd, nextDms = dms) => {
     if (!calc.lastValue) return
-    const f = calc.formatCurrent({ forceDecimal: sd, dms })
+    const f = calc.formatCurrent({ forceDecimal: nextSd, dms: nextDms })
     if (f) {
       resultRef.current = f
       setResult(f)
@@ -376,24 +405,38 @@ export function CalcApp(props: Props) {
     if (!calc.lastValue) return
     const f = calc.formatCurrent({ forceDecimal: sd, dms })
     if (f) { resultRef.current = f; setResult(f) }
-  }, [settings.angle, settings.display, settings.digits, settings.io, settings.fraction, settings.eng, settings.complexFormat])
+  }, [settings.angle, settings.display, settings.digits, settings.io, settings.fraction, settings.eng, settings.complexFormat, settings.decimalPoint, settings.digitSeparator])
 
   useEffect(() => {
     const onKey = (e: KeyboardEvent) => {
+      if (e.ctrlKey || e.metaKey || e.altKey) return
       const t = e.target as HTMLElement
       if (t && (t.tagName === 'INPUT' || t.tagName === 'TEXTAREA' || t.tagName === 'SELECT')) return
+      if (e.key === 'Tab') {
+        const nextPos = nextRichField(inputRef.current, cursorRef.current, e.shiftKey)
+        if (nextPos !== null) {
+          e.preventDefault()
+          setEd(inputRef.current, nextPos)
+        }
+        return
+      }
       if (e.key === 'Enter' || e.key === '=') { e.preventDefault(); evaluate(); return }
       if (e.key === 'Backspace') { e.preventDefault(); backspace(); return }
+      if (e.key === 'Delete') { e.preventDefault(); clearAll(); return }
       if (e.key === 'ArrowLeft') { moveCursor(-1); return }
       if (e.key === 'ArrowRight') { moveCursor(1); return }
       if (e.key === 'ArrowUp') { e.preventDefault(); navigateHistory(-1); return }
       if (e.key === 'ArrowDown') { e.preventDefault(); navigateHistory(1); return }
-      if (e.key === 'Escape') { clearAll(); return }
+      if (e.key === 'Escape') {
+        if (sheetRef.current) setSheet(null)
+        else clearAll()
+        return
+      }
       if (e.key === '^') { insertText('^'); return }
       if (e.key === '*') { insertText('×'); return }
       if (e.key === '/') { insertText('÷'); return }
       if (/^[A-Za-z√∛πθ]$/.test(e.key)) { insertText(e.key); return }
-      if (/^[0-9.+\-()%!]$/.test(e.key)) insertText(e.key === '-' ? '−' : e.key)
+      if (/^[0-9.+\-()%!,:<>|]$/.test(e.key)) insertText(e.key === '-' ? '−' : e.key)
     }
     window.addEventListener('keydown', onKey)
     return () => window.removeEventListener('keydown', onKey)
@@ -417,18 +460,21 @@ export function CalcApp(props: Props) {
         label: c.symbol,
         desc: `${c.name} · ${c.value}`,
         insert: `@${c.id}`,
+        replaceAll: false,
       }))
     }
     if (catalogTab === 'unit') {
+      const rawExpr = !resultRef.current ? richToExpression(input).expr.trim() : ''
       return UNIT_CONVERSIONS.map((u) => ({
         key: u.label,
         label: u.label,
         desc: `${u.category} · ${u.from} → ${u.to}`,
-        insert: `Conv(${richToExpression(input).expr.trim() || 'Ans'},${u.from},${u.to})`,
+        insert: `Conv(${rawExpr || 'Ans'},${u.from},${u.to})`,
+        replaceAll: Boolean(rawExpr),
       }))
     }
     return []
-  }, [catalogTab, input])
+  }, [catalogTab, input, result])
 
   return (
     <div class="app-page">
@@ -438,8 +484,8 @@ export function CalcApp(props: Props) {
         <div class="lcd-history">
           {histIdx !== null && calc.history[histIdx]
             ? `历史 ${histIdx + 1}/${calc.history.length}：${richToDisplay(calc.history[histIdx].input)}`
-            : history[0]
-              ? `${richToDisplay(history[0].input)} = ${history[0].text}`
+            : prevHistoryEntry
+              ? `${richToDisplay(prevHistoryEntry.input)} = ${prevHistoryEntry.text}`
               : ''}
         </div>
         <div
@@ -527,8 +573,8 @@ export function CalcApp(props: Props) {
             </div>
             <div class="sheet-body">
               <div class="seg">
-                <button class={!sd ? 'on' : ''} onClick={() => { setSd(false); reformat() }}>标准（分数）</button>
-                <button class={sd ? 'on' : ''} onClick={() => { setSd(true); reformat() }}>小数</button>
+                <button class={!sd ? 'on' : ''} onClick={() => { setSd(false); reformat(false, dms) }}>标准（分数）</button>
+                <button class={sd ? 'on' : ''} onClick={() => { setSd(true); reformat(true, dms) }}>小数</button>
               </div>
               <div class="seg">
                 <button class={settings.fraction === 'improper' ? 'on' : ''} onClick={() => { applySettings({ fraction: 'improper' }); }}>假分数</button>
@@ -598,6 +644,7 @@ export function CalcApp(props: Props) {
                     const r = calc.eval(varValue)
                     if (r.error || r.value.k !== 'num') throw new Error(r.error ?? '需要数值')
                     calc.ctx.vars[varTarget] = r.value.n
+                    props.persist?.()
                     toast(`${varTarget} 已存入`)
                     setVarValue('')
                   } catch (e) {
@@ -690,7 +737,7 @@ export function CalcApp(props: Props) {
               ) : (
                 <div class="catalog-list">
                   {catalogList.map((item) => (
-                    <button class="catalog-item" key={item.key} onClick={() => { insertText(item.insert); setSheet(null) }}>
+                    <button class="catalog-item" key={item.key} onClick={() => { insertText(item.insert, 0, item.replaceAll); setSheet(null) }}>
                       <span class="sym">{item.label}</span>
                       <span class="desc">{item.desc}</span>
                     </button>

@@ -65,8 +65,12 @@ export function formatNum(n: Num, settings: Settings, opts: NumFormatOptions = {
   const d = n.re
 
   if (!opts.forceDecimal && settings.io !== 'DecimalO' && !settings.eng && n.f) {
-    const frac = formatFraction(n.f, settings)
-    if (frac) return frac
+    const isInt = n.f.d === 1n
+    const useDecimalFormatting = isInt && (settings.display === 'Fix' || settings.display === 'Sci' || settings.digitSeparator)
+    if (!useDecimalFormatting) {
+      const frac = formatFraction(n.f, settings)
+      if (frac) return frac
+    }
   }
 
   const eng = opts.forceEng || (settings.eng && !opts.forceDecimal)
@@ -80,15 +84,22 @@ export function formatNum(n: Num, settings: Settings, opts: NumFormatOptions = {
     if (d.isZero()) return { text: '0', latex: '0', kind: 'num' }
     const { mant, exp } = splitExponent(d, sig)
     const sign = d.isNegative() ? '-' : ''
-    const text = `${sign}${mant}×10${sup(String(exp))}`
-    return { text, latex: `${sign}${mant}\\times 10^{${exp}}`, kind: 'num', approx: true, fraction: n.f ?? undefined }
+    const textMant = settings.decimalPoint === ',' ? mant.replace('.', ',') : mant
+    const latexMant = settings.decimalPoint === ',' ? mant.replace('.', '{,}') : mant
+    const text = `${sign}${textMant}×10${sup(String(exp))}`
+    return { text, latex: `${sign}${latexMant}\\times 10^{${exp}}`, kind: 'num', approx: true, fraction: n.f ?? undefined }
   }
 
   if (settings.display === 'Fix' && abs.lt(high)) {
     const digits = Math.max(0, Math.min(9, settings.digits))
     const fixed = d.toFixed(digits)
-    const text = settings.decimalPoint === ',' ? fixed.replace('.', ',') : fixed
-    return { text, latex: fixed, kind: 'num', approx: true, fraction: n.f ?? undefined }
+    const neg = fixed.startsWith('-')
+    const body = neg ? fixed.slice(1) : fixed
+    const [ip, fp] = body.split('.')
+    const grouped = withSeparators(ip, settings)
+    const text = (neg ? '-' : '') + (fp === undefined ? grouped : `${grouped}${settings.decimalPoint}${fp}`)
+    const latexBody = fp === undefined ? grouped.replace(/,/g, '{,}') : `${grouped.replace(/,/g, '{,}')}${settings.decimalPoint === ',' ? '{,}' : '.'}${fp}`
+    return { text, latex: (neg ? '-' : '') + latexBody, kind: 'num', approx: !n.f || n.f.d !== 1n, fraction: n.f ?? undefined }
   }
 
   if (d.isZero()) return { text: '0', latex: '0', kind: 'num', fraction: n.f ?? undefined }
@@ -124,29 +135,33 @@ export function formatFraction(f: Fraction, settings: Settings): Formatted | nul
     return { text: raw, latex: raw, kind: 'num', fraction: f }
   }
   const sign = f.s < 0 ? '-' : ''
-  const n = Number(f.n < 0n ? -f.n : f.n)
-  const d = Number(f.d)
-  const improper = n >= d
+  const absN = f.n < 0n ? -f.n : f.n
+  const d = f.d
+  const improper = absN >= d
   const useMixed = settings.fraction === 'mixed' && improper
-  const whole = useMixed ? Math.floor(n / d) : 0
-  const numer = useMixed ? n - whole * d : n
-  if (numer === 0) {
-    const t = `${sign}${whole}`
+  const whole = useMixed ? absN / d : 0n
+  const numer = useMixed ? absN % d : absN
+  if (numer === 0n) {
+    const t = `${sign}${whole.toString()}`
+    if (whole.toString().length > 10) return null
     return { text: t, latex: t, kind: 'num', fraction: f }
   }
-  const digitCount = String(whole).length + String(numer).length + String(d).length
+  const wholeStr = useMixed ? whole.toString() : ''
+  const numerStr = numer.toString()
+  const denStr = d.toString()
+  const digitCount = wholeStr.length + numerStr.length + denStr.length
   if (digitCount > 10) return null
   if (useMixed) {
     return {
-      text: `${sign}${whole} ${numer}/${d}`,
-      latex: `${sign}${whole}\\frac{${numer}}{${d}}`,
+      text: `${sign}${wholeStr} ${numerStr}/${denStr}`,
+      latex: `${sign}${wholeStr}\\frac{${numerStr}}{${denStr}}`,
       kind: 'num',
       fraction: f,
     }
   }
   return {
-    text: `${sign}${numer}/${d}`,
-    latex: `${sign}\\frac{${numer}}{${d}}`,
+    text: `${sign}${numerStr}/${denStr}`,
+    latex: `${sign}\\frac{${numerStr}}{${denStr}}`,
     kind: 'num',
     fraction: f,
   }
@@ -155,7 +170,7 @@ export function formatFraction(f: Fraction, settings: Settings): Formatted | nul
 function formatEngineering(d: Decimal): Formatted {
   const sign = d.isNegative() ? '-' : ''
   const abs = d.abs()
-  const e = abs.log(10).floor().toNumber()
+  const e = abs.e
   let base = Math.floor(e / 3) * 3
   base = Math.max(-15, Math.min(18, base))
   const m = cleanFixed(abs.div(new Decimal(10).pow(base)).toSignificantDigits(10).toFixed())
@@ -182,23 +197,25 @@ function formatComplex(n: Num, settings: Settings, opts: NumFormatOptions): Form
     let theta = Decimal.atan2(im, re)
     if (settings.angle === 'Deg') theta = theta.mul(180).div(pi)
     else if (settings.angle === 'Grad') theta = theta.mul(200).div(pi)
-    const rs = fmt(r).text
-    const ts = fmt(theta).text
-    return { text: `${rs}∠${ts}`, latex: `${rs}\\angle ${ts}`, kind: 'num', approx: true }
+    const rf = fmt(r)
+    const tf = fmt(theta)
+    return { text: `${rf.text}∠${tf.text}`, latex: `${rf.latex}\\angle ${tf.latex}`, kind: 'num', approx: true }
   }
   if (im.isZero()) return formatNum({ re, im: new Decimal(0), f: n.f }, settings, opts)
   const reZero = re.isZero()
   const sign = im.isNegative() ? '−' : '+'
   const absIm = im.abs()
-  const imBody = absIm.eq(1) ? '' : fmt(absIm).text
+  const imFmt = absIm.eq(1) ? null : fmt(absIm)
+  const imText = imFmt ? imFmt.text : ''
+  const imLatex = imFmt ? imFmt.latex : ''
   if (reZero) {
-    const body = `${im.isNegative() ? '-' : ''}${imBody}i`
-    return { text: body, latex: body.replace('i', '\\mathrm{i}'), kind: 'num', approx: true }
+    const negPrefix = im.isNegative() ? '-' : ''
+    return { text: `${negPrefix}${imText}i`, latex: `${negPrefix}${imLatex}\\mathrm{i}`, kind: 'num', approx: true }
   }
-  const reText = fmt(re).text
+  const reFmt = fmt(re)
   return {
-    text: `${reText} ${sign} ${imBody}i`,
-    latex: `${fmt(re).latex} ${sign === '−' ? '-' : '+'} ${imBody}\\mathrm{i}`,
+    text: `${reFmt.text} ${sign} ${imText}i`,
+    latex: `${reFmt.latex} ${sign === '−' ? '-' : '+'} ${imLatex}\\mathrm{i}`,
     kind: 'num',
     approx: true,
   }
@@ -236,10 +253,19 @@ function fmtCell(x: Num, settings: Settings): Formatted {
 export function formatDMS(deg: Decimal): Formatted {
   const sign = deg.isNegative() ? '-' : ''
   let abs = deg.abs()
-  const d = abs.trunc()
+  let d = abs.trunc()
   abs = abs.minus(d).mul(60)
-  const m = abs.trunc()
-  const s = abs.minus(m).mul(60).toDecimalPlaces(2).toFixed()
+  let m = abs.trunc()
+  let sNum = abs.minus(m).mul(60).toDecimalPlaces(2)
+  if (sNum.gte(60)) {
+    sNum = sNum.minus(60)
+    m = m.plus(1)
+  }
+  if (m.gte(60)) {
+    m = m.minus(60)
+    d = d.plus(1)
+  }
+  const s = cleanFixed(sNum.toFixed())
   return {
     text: `${sign}${d.toFixed()}°${m.toFixed()}′${s}″`,
     latex: `${sign}${d.toFixed()}^{\\circ}${m.toFixed()}'${s}''`,
@@ -251,7 +277,11 @@ export function formatDMS(deg: Decimal): Formatted {
 /** Approximate a decimal as a fraction, Casio-style (for the S⇔D key). */
 export function decimalToFraction(d: Decimal, maxDen = 1000000): Fraction | null {
   if (!d.isFinite()) return null
-  if (d.isInteger()) return new Fraction(d.toNumber())
+  if (d.isInteger()) {
+    const s = d.toFixed(0)
+    if (s.replace('-', '').length > 30) return null
+    return new Fraction(BigInt(s))
+  }
   const sign = d.isNegative() ? -1 : 1
   const x = d.abs()
   let h1 = new Decimal(1), h0 = new Decimal(0), k1 = new Decimal(0), k0 = new Decimal(1)

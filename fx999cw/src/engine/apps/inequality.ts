@@ -37,22 +37,55 @@ export function solveInequality(coeffs: number[], op: IneqOp): IneqSolution {
   const positive = op === '>' || op === '≥'
   const closed = op === '≥' || op === '≤'
   const boundaries = [null as number | null, ...points, null as number | null]
-  const segments: Segment[] = []
+  const rawSegments: Segment[] = []
+  const intervalOk: boolean[] = []
   for (let i = 0; i < boundaries.length - 1; i++) {
     const lo = boundaries[i]
     const hi = boundaries[i + 1]
     const mid = lo === null ? (hi === null ? 0 : hi - 1) : hi === null ? lo + 1 : (lo + hi) / 2
     const val = evalPoly(c, mid)
     const ok = positive ? val > 0 : val < 0
+    intervalOk.push(ok)
     if (!ok) continue
-    const seg: Segment = {
+    rawSegments.push({
       lo, hi,
       loClosed: lo !== null && closed,
       hiClosed: hi !== null && closed,
-    }
-    segments.push(seg)
+    })
   }
-  return { segments, text: formatSegments(segments, points, closed) }
+  if (closed) {
+    // Include isolated roots where polynomial touches zero on both sides (e.g. x^2 <= 0 -> x=0)
+    for (let i = 0; i < points.length; i++) {
+      if (!intervalOk[i] && !intervalOk[i + 1]) {
+        rawSegments.push({ lo: points[i], hi: points[i], loClosed: true, hiClosed: true })
+      }
+    }
+    rawSegments.sort((a, b) => {
+      if (a.lo === null) return -1
+      if (b.lo === null) return 1
+      return a.lo - b.lo
+    })
+  }
+  // Merge adjacent segments that share a closed boundary (e.g. x^2 >= 0 -> all reals)
+  const segments: Segment[] = []
+  for (const seg of rawSegments) {
+    const prev = segments[segments.length - 1]
+    if (
+      prev &&
+      prev.hi !== null &&
+      seg.lo !== null &&
+      Math.abs(prev.hi - seg.lo) < 1e-7 &&
+      prev.hiClosed &&
+      seg.loClosed
+    ) {
+      prev.hi = seg.hi
+      prev.hiClosed = seg.hiClosed
+    } else {
+      segments.push({ ...seg })
+    }
+  }
+  const allOpenOk = !closed && points.length > 0 && intervalOk.every(Boolean)
+  return { segments, text: allOpenOk ? `x≠${points.map(numText).join('、')}` : formatSegments(segments, points, closed) }
 }
 
 function numText(x: number): string {
@@ -68,6 +101,7 @@ export function formatSegments(segments: Segment[], roots: number[], closed: boo
     return roots.length ? `x≠${roots.map(numText).join('、')}` : '所有实数'
   }
   return segments.map((s) => {
+    if (s.lo !== null && s.hi !== null && Math.abs(s.lo - s.hi) < 1e-7) return `x=${numText(s.lo)}`
     if (s.lo === null && s.hi !== null) return `x${s.hiClosed ? '≤' : '<'}${numText(s.hi)}`
     if (s.hi === null && s.lo !== null) return `x${s.loClosed ? '≥' : '>'}${numText(s.lo)}`
     if (s.lo !== null && s.hi !== null) {

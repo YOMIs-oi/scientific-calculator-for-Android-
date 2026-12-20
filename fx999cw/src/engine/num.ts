@@ -144,9 +144,30 @@ function realFractionPow(f: Fraction, e: number): Fraction | null {
   }
 }
 
+function intFraction(d: Decimal): Fraction | null {
+  if (!d.isFinite() || !d.isInteger()) return null
+  const s = d.toFixed(0)
+  if (s.replace('-', '').length > 25) return null
+  return fracSane(new Fraction(BigInt(s)))
+}
+
+function isqrt(n: bigint): bigint {
+  if (n < 2n) return n
+  let x = n
+  let y = (x + 1n) >> 1n
+  while (y < x) {
+    x = y
+    y = (x + n / x) >> 1n
+  }
+  return x
+}
+
 export function pow(a: Num, b: Num): Num {
   if (!isReal(b)) return complexPow(a, b)
-  if (isZero(a) && b.re.lte(0)) throw mathError()
+  if (isZero(a)) {
+    if (b.re.lte(0)) throw mathError()
+    return ZERO()
+  }
   if (b.re.isInteger() && b.re.abs().lte(10000)) {
     const e = b.re.toNumber()
     if (isReal(a)) {
@@ -163,7 +184,14 @@ export function pow(a: Num, b: Num): Num {
     }
     return e < 0 ? div(ONE(), acc) : acc
   }
-  if (isReal(a) && a.re.gt(0)) return num(a.re.pow(b.re))
+  if (isReal(a)) {
+    if (a.re.gt(0)) return num(a.re.pow(b.re))
+    if (b.re.isInteger()) {
+      const mag = a.re.abs().pow(b.re)
+      const odd = !b.re.mod(2).isZero()
+      return num(odd ? mag.neg() : mag)
+    }
+  }
   return complexPow(a, b)
 }
 
@@ -214,10 +242,10 @@ export function sqrt(a: Num): Num {
     if (a.re.isNegative()) return cplx(0, a.re.neg().sqrt())
     const re = a.re.sqrt()
     let f: Fraction | null = null
-    if (a.f && a.f.s > 0) {
-      const n = Math.sqrt(Number(a.f.n))
-      const d = Math.sqrt(Number(a.f.d))
-      if (Number.isInteger(n) && Number.isInteger(d)) f = new Fraction(n, d)
+    if (a.f && a.f.n >= 0n) {
+      const rn = isqrt(a.f.n)
+      const rd = isqrt(a.f.d)
+      if (rn * rn === a.f.n && rd * rd === a.f.d) f = new Fraction(rn, rd)
     }
     return { re, im: new Decimal(0), f }
   }
@@ -267,8 +295,14 @@ function isTanPole(x: Decimal, mode: AngleMode): boolean {
     const m = x.mod(200)
     return m.eq(100) || m.eq(-100)
   }
-  const half = PI().div(2)
-  return x.div(half).isInteger() && x.div(half).abs().mod(2).eq(1)
+  const q = x.div(PI().div(2))
+  const r = q.round()
+  return q.minus(r).abs().lte(new Decimal('1e-18')) && r.abs().mod(2).eq(1)
+}
+
+function normAngleCycle(x: Decimal, period: number): Decimal {
+  const m = x.mod(period)
+  return m.isNegative() ? m.plus(period) : m
 }
 
 export function sin(a: Num, mode: AngleMode): Num {
@@ -277,6 +311,17 @@ export function sin(a: Num, mode: AngleMode): Num {
     const im = toRad(a.im, mode)
     return cplx(Decimal.sin(re).mul(Decimal.cosh(im)), Decimal.cos(re).mul(Decimal.sinh(im)))
   }
+  if (mode === 'Deg') {
+    const m = normAngleCycle(a.re, 360)
+    if (m.eq(0) || m.eq(180)) return num(0)
+    if (m.eq(90)) return num(1)
+    if (m.eq(270)) return num(-1)
+  } else if (mode === 'Grad') {
+    const m = normAngleCycle(a.re, 400)
+    if (m.eq(0) || m.eq(200)) return num(0)
+    if (m.eq(100)) return num(1)
+    if (m.eq(300)) return num(-1)
+  }
   return num(Decimal.sin(toRad(a.re, mode)))
 }
 export function cos(a: Num, mode: AngleMode): Num {
@@ -284,6 +329,17 @@ export function cos(a: Num, mode: AngleMode): Num {
     const re = toRad(a.re, mode)
     const im = toRad(a.im, mode)
     return cplx(Decimal.cos(re).mul(Decimal.cosh(im)), Decimal.sin(re).mul(Decimal.sinh(im)).neg())
+  }
+  if (mode === 'Deg') {
+    const m = normAngleCycle(a.re, 360)
+    if (m.eq(90) || m.eq(270)) return num(0)
+    if (m.eq(0)) return num(1)
+    if (m.eq(180)) return num(-1)
+  } else if (mode === 'Grad') {
+    const m = normAngleCycle(a.re, 400)
+    if (m.eq(100) || m.eq(300)) return num(0)
+    if (m.eq(0)) return num(1)
+    if (m.eq(200)) return num(-1)
   }
   return num(Decimal.cos(toRad(a.re, mode)))
 }
@@ -298,7 +354,8 @@ export function asin(a: Num, mode: AngleMode): Num {
   }
   const one = ONE()
   const iz = mul(I(), a)
-  return div(mul(num(-1), lnComplex(add(iz, sqrt(add(one, mul(iz, iz)))))), I())
+  const rad = mul(cplx(0, -1), lnComplex(add(iz, sqrt(add(one, mul(iz, iz))))))
+  return cplx(fromRad(rad.re, mode), fromRad(rad.im, mode))
 }
 export function acos(a: Num, mode: AngleMode): Num {
   return sub(num(fromRad(PI().div(2), mode)), asin(a, mode))
@@ -307,7 +364,9 @@ export function atan(a: Num, mode: AngleMode): Num {
   if (isReal(a)) return num(fromRad(Decimal.atan(a.re), mode))
   const i = I()
   const one = ONE()
-  return div(mul(i, num(0.5)), lnComplex(div(add(one, mul(i, a)), sub(one, mul(i, a)))))
+  const ia = mul(i, a)
+  const rad = mul(cplx(0, -0.5), lnComplex(div(add(one, ia), sub(one, ia))))
+  return cplx(fromRad(rad.re, mode), fromRad(rad.im, mode))
 }
 
 export function sinh(a: Num): Num {
@@ -326,9 +385,14 @@ export function asinh(a: Num): Num {
   return ln(add(a, sqrt(add(sqr(a), ONE()))))
 }
 export function acosh(a: Num): Num {
+  if (isReal(a) && a.re.gte(1)) return num(Decimal.acosh(a.re))
   return ln(add(a, sqrt(sub(sqr(a), ONE()))))
 }
 export function atanh(a: Num): Num {
+  if (isReal(a)) {
+    if (a.re.abs().eq(1)) throw mathError()
+    if (a.re.abs().lt(1)) return num(Decimal.atanh(a.re))
+  }
   return mul(num(0.5), ln(div(add(ONE(), a), sub(ONE(), a))))
 }
 
@@ -347,24 +411,36 @@ export function factorial(a: Num): Num {
   return num(r, f)
 }
 
+const MAX_VAL = new Decimal('9.999999999e99')
+
 export function permutation(n: Num, r: Num): Num {
   if (!isReal(n) || !isReal(r)) throw mathError()
   const N = n.re.toNumber()
   const R = r.re.toNumber()
-  if (!n.re.isInteger() || !r.re.isInteger() || N < 0 || R < 0 || R > N) throw mathError()
+  if (!n.re.isInteger() || !r.re.isInteger() || !Number.isFinite(N) || !Number.isFinite(R) || N < 0 || R < 0 || R > N) throw mathError()
+  if (R > 10000) throw mathError()
   let out = new Decimal(1)
-  for (let i = 0; i < R; i++) out = out.mul(N - i)
-  return num(out)
+  for (let i = 0; i < R; i++) {
+    out = out.mul(N - i)
+    if (out.gt(MAX_VAL)) throw mathError()
+  }
+  return num(out, intFraction(out))
 }
 
 export function combination(n: Num, r: Num): Num {
   if (!isReal(n) || !isReal(r)) throw mathError()
   const N = n.re.toNumber()
   const R = r.re.toNumber()
-  if (!n.re.isInteger() || !r.re.isInteger() || N < 0 || R < 0 || R > N) throw mathError()
+  if (!n.re.isInteger() || !r.re.isInteger() || !Number.isFinite(N) || !Number.isFinite(R) || N < 0 || R < 0 || R > N) throw mathError()
+  const k = Math.min(R, N - R)
+  if (k > 10000) throw mathError()
   let out = new Decimal(1)
-  for (let i = 1; i <= R; i++) out = out.mul(N - R + i).div(i)
-  return num(out.round())
+  for (let i = 1; i <= k; i++) {
+    out = out.mul(N - k + i).div(i)
+    if (out.gt(MAX_VAL)) throw mathError()
+  }
+  const rounded = out.round()
+  return num(rounded, intFraction(rounded))
 }
 
 export function gcdNum(a: Num, b: Num): Num {
@@ -376,30 +452,35 @@ export function gcdNum(a: Num, b: Num): Num {
     x = y
     y = t
   }
-  return num(x)
+  return num(x, intFraction(x))
 }
 export function lcmNum(a: Num, b: Num): Num {
   if (!isReal(a) || !isReal(b) || !a.re.isInteger() || !b.re.isInteger()) throw mathError()
   if (a.re.isZero() || b.re.isZero()) return ZERO()
-  return num(a.re.div(gcdNum(a, b).re).mul(b.re).abs())
+  const r = a.re.div(gcdNum(a, b).re).mul(b.re).abs()
+  return num(r, intFraction(r))
 }
 
 export function modNum(a: Num, b: Num): Num {
   if (!isReal(a) || !isReal(b) || !a.re.isInteger() || !b.re.isInteger() || b.re.isZero()) throw mathError()
-  return num(a.re.mod(b.re))
+  const r = a.re.mod(b.re)
+  return num(r, intFraction(r))
 }
 
 export function floorNum(a: Num): Num {
   if (!isReal(a)) throw mathError()
-  return num(a.re.floor())
+  const r = a.re.floor()
+  return num(r, intFraction(r))
 }
 export function ceilNum(a: Num): Num {
   if (!isReal(a)) throw mathError()
-  return num(a.re.ceil())
+  const r = a.re.ceil()
+  return num(r, intFraction(r))
 }
 export function intNum(a: Num): Num {
   if (!isReal(a)) throw mathError()
-  return num(a.re.trunc())
+  const r = a.re.trunc()
+  return num(r, intFraction(r))
 }
 export function fracNum(a: Num): Num {
   if (!isReal(a)) throw mathError()
@@ -408,11 +489,15 @@ export function fracNum(a: Num): Num {
 export function roundNum(a: Num, digits = 0): Num {
   if (!isReal(a)) throw mathError()
   const d = Math.max(0, Math.min(9, Math.trunc(digits)))
-  return num(a.re.toDecimalPlaces(d))
+  const r = a.re.toDecimalPlaces(d)
+  return num(r, d === 0 ? intFraction(r) : null)
 }
 
 export function signNum(a: Num): Num {
-  if (isReal(a)) return num(Math.sign(a.re.toNumber()))
+  if (isReal(a)) {
+    const s = Math.sign(a.re.toNumber())
+    return num(s, new Fraction(s))
+  }
   throw mathError()
 }
 
@@ -429,13 +514,27 @@ export function equals(a: Num, b: Num, eps = 1e-14): boolean {
 export function sanitize(a: Num): Num {
   const limit = new Decimal('9.999999999e99')
   const tiny = new Decimal('1e-99')
-  const fix = (d: Decimal): Decimal => {
+  let underflowedRe = false
+  const fix = (d: Decimal, isRe: boolean): Decimal => {
+    if (!d.isFinite()) throw mathError()
     if (d.isZero()) return new Decimal(0)
-    if (d.isFinite() && d.abs().gt(limit)) throw mathError()
-    if (d.isFinite() && d.abs().lt(tiny)) return new Decimal(0)
+    if (d.abs().gt(limit)) throw mathError()
+    if (d.abs().lt(tiny)) {
+      if (isRe) underflowedRe = true
+      return new Decimal(0)
+    }
     return d
   }
-  return { re: fix(a.re), im: fix(a.im), f: a.f }
+  let re = fix(a.re, true)
+  let im = fix(a.im, false)
+  // Clean negligible floating-point noise between real and imaginary parts (e.g. e^(i*pi))
+  const noiseEps = new Decimal('1e-18')
+  if (!im.isZero() && !re.isZero() && im.abs().lt(re.abs().mul(noiseEps))) {
+    im = new Decimal(0)
+  } else if (!re.isZero() && !im.isZero() && re.abs().lt(im.abs().mul(noiseEps))) {
+    re = new Decimal(0)
+  }
+  return { re, im, f: underflowedRe || !im.isZero() ? null : a.f }
 }
 
 /** Random number in [0,1) with plenty of digits. */

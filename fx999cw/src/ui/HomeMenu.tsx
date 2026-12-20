@@ -17,19 +17,24 @@ export const APPS: Array<{ id: Screen; name: string; glyph: string; desc: string
   { id: 'ratio', name: '比例', glyph: ':', desc: 'A:B=X:D', accent: '#c06a8a' },
 ]
 
-export function HomeMenu(props: { onOpen: (s: Screen) => void }) {
+export function HomeMenu(props: { onOpen: (s: Screen) => void; angle?: string; display?: string }) {
+  const angleLabel = props.angle === 'Rad' ? 'RAD' : props.angle === 'Grad' ? 'GRAD' : 'DEG'
   return (
     <div class="lcd lcd-home home-screen" style="flex:1">
-      <div class="lcd-status">
-        <span class="badge on">HOME</span>
-        <span class="spacer" />
-        <span>SCIENTIFIC</span>
-      </div>
-
       <div class="home-hero">
-        <div class="home-kicker">SCIENTIFIC · 12 APPS</div>
-        <h2>选择计算应用</h2>
-        <p>基础计算 · 统计 · 方程 · 矩阵 · 数据表格</p>
+        <img class="home-mascot" src="./icons/icon-192.png" alt="计算器机娘" onClick={() => props.onOpen('calc')} />
+        <div class="home-hero-copy">
+          <div class="home-kicker">
+            <span class="home-pill">12 APPS</span>
+            <span class="home-pill subtle">{angleLabel}</span>
+            {props.display ? <span class="home-pill subtle">{props.display}</span> : null}
+          </div>
+          <h2>选择计算应用</h2>
+          <p>科学计算 · 统计回归 · 方程矩阵 · 电子表格</p>
+        </div>
+        <button class="home-quick-btn" onClick={() => props.onOpen('calc')} title="进入计算">
+          计算 ›
+        </button>
       </div>
 
       <div class="home-grid">
@@ -51,15 +56,15 @@ export function HomeMenu(props: { onOpen: (s: Screen) => void }) {
       <button class="tutorial-cta" onClick={() => props.onOpen('tutorial')}>
         <span class="tut-q">?</span>
         <span class="tut-cta-text">
-          <b>使用教程</b>
-          <small>按键说明 · 反三角 · 12 个应用</small>
+          <b>使用教程与快捷指南</b>
+          <small>SHIFT 副功能 · 反三角 · 模板输入 · 12 应用速查</small>
         </span>
         <span class="tut-chev">›</span>
       </button>
 
       <div class="home-foot">
-        <button class="btn ghost small" onClick={() => props.onOpen('settings')}>设置</button>
-        <span class="note">共 12 个计算应用 · 点按进入</span>
+        <button class="btn ghost small" onClick={() => props.onOpen('settings')}>⚙ 设置</button>
+        <span class="note">完全离线 · 数据自动保存</span>
       </div>
     </div>
   )

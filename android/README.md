@@ -4,8 +4,8 @@
 
 ## 产物
 
-- `../ScientificCalculator-1.1.4.apk`（约 1.24 MB）
-- 包名：`com.fx999cw.app`，版本 1.1.4（versionCode 18），应用名「科学计算器」
+- `../ScientificCalculator-1.1.5.apk`（约 3.65 MB）
+- 包名：`com.fx999cw.app`，版本 1.1.5（versionCode 19），应用名「科学计算器」
 - minSdk 24 / targetSdk 34，竖屏，自签名 release key
 - 已通过 apksigner v2 + v3 签名校验
 

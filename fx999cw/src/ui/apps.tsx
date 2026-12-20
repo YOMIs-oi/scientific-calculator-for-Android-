@@ -1,19 +1,20 @@
 import { useMemo, useRef, useState } from 'preact/hooks'
 import {
-  Calculator, Settings, defaultSettings, num, formatValue,
-  parse, evaluate, matDet, matInv, matMul, matAdd,
+  Calculator, Settings, defaultSettings, num, formatValue, isReal,
+  parse, evaluate, matDet, matInv, matMul, matAdd, matSub,
+  dot, cross, norm, unit, angleBetween, vecAdd, vecSub,
 } from '../engine/index.js'
-import type { Mat, Vec, Value } from '../engine/index.js'
+import type { Mat, Vec, Value, Num } from '../engine/index.js'
 import { DIST_META, DistKind, distCompute, validateDist, to6Sig } from '../engine/apps/distribution.js'
 import {
   oneVar, regression, REG_TYPES, RegType, regPredictY, regPredictX, twoVarSums,
 } from '../engine/apps/stats.js'
 import { solveLinear, polyRoots, quadraticExtremum, cubicExtrema, newtonSolve } from '../engine/apps/equation.js'
 import { solveInequality, IneqOp } from '../engine/apps/inequality.js'
-import { formatBase, parseBase, baseOp, Base, toBin32 } from '../engine/apps/basen.js'
+import { formatBase, formatBaseShort, parseBase, evalBaseExpr, Base, toBin32 } from '../engine/apps/basen.js'
 import { solveRatio, RatioMode } from '../engine/apps/ratio.js'
 import { buildTable, TableRow } from '../engine/apps/table.js'
-import { evaluateSheet, cellId, COL_NAMES, SHEET_ROWS, SHEET_COLS, CellResult, CellMap } from '../engine/apps/sheet.js'
+import { evaluateSheet, cellId, parseRef, shiftFormula, COL_NAMES, SHEET_ROWS, SHEET_COLS, CellResult, CellMap } from '../engine/apps/sheet.js'
 import { MathBlock, Field, Seg, KV, Panel, ErrorLine } from './common.js'
 
 export interface AppProps {
@@ -22,6 +23,8 @@ export interface AppProps {
   applySettings: (s: Partial<Settings>) => void
   toast: (msg: string) => void
   onHome: () => void
+  persist?: () => void
+  clearPersisted?: () => void
 }
 
 const numOf = (s: string): number => Number(s.replace(',', '.'))
@@ -47,10 +50,10 @@ function Frame(props: { title: string; right?: string; children: any }) {
   )
 }
 
-function evalNum(calc: Calculator, src: string): number {
+function evalExactNum(calc: Calculator, src: string): Num {
   const v = evaluate(parse(src), calc.ctx)
   if (v.k !== 'num') throw new Error('需要数值')
-  return v.n.re.toNumber()
+  return v.n
 }
 
 // =====================================================================
@@ -81,19 +84,25 @@ export function StatsApp(props: AppProps) {
     try {
       setError(null)
       setPredResult(null)
-      const xs = rows.map((r) => numOf(r.x)).filter((v, i) => rows[i].x.trim() !== '')
-      if (!xs.length) throw new Error('请输入数据')
-      const fs = freq ? rows.filter((r) => r.x.trim() !== '').map((r) => Math.max(0, Math.round(numOf(r.f) || 1))) : undefined
-      const ys = rows.filter((r) => r.x.trim() !== '').map((r) => numOf(r.y))
+      const filled = rows.filter((r) => r.x.trim() !== '')
+      if (!filled.length) throw new Error('请输入数据')
+      const xs = filled.map((r) => numOf(r.x))
+      if (xs.some((v) => !Number.isFinite(v))) throw new Error('x 数据格式无效')
+      const fs = freq
+        ? filled.map((r) => {
+          if (r.f.trim() === '') return 1
+          const v = numOf(r.f)
+          if (!Number.isFinite(v) || v < 0) throw new Error('频率必须是非负数')
+          return Math.round(v)
+        })
+        : undefined
       if (mode === '1') {
         setResult({ kind: 'one', data: oneVar(xs, fs) })
       } else {
-        if (ys.some((v) => !Number.isFinite(v))) throw new Error('请输入 y 数据')
-        if (regType === 'quad' || regType === 'linear' || regType === 'ln' || regType === 'inverse' || regType === 'power') {
-          // log/power/inverse need positive x; check lazily in regression
-        }
+        const ys = filled.map((r) => (r.y.trim() === '' ? NaN : numOf(r.y)))
+        if (ys.some((v) => !Number.isFinite(v))) throw new Error('请输入全部 y 数据')
         const reg = regression(xs, ys, regType, fs)
-        setResult({ kind: 'two', data: reg, sums: twoVarSums(xs, ys, fs) })
+        setResult({ kind: 'two', data: reg, sums: reg.sums })
       }
     } catch (e) {
       setError(e instanceof Error ? e.message : '计算出错')
@@ -103,7 +112,7 @@ export function StatsApp(props: AppProps) {
 
   const predictNow = () => {
     try {
-      if (!result) throw new Error('请先计算回归')
+      if (!result) throw new Error('请先计算')
       const v = numOf(predict)
       if (!Number.isFinite(v)) throw new Error('输入无效')
       if (result.kind === 'two') {
@@ -111,7 +120,10 @@ export function StatsApp(props: AppProps) {
         const xs = regPredictX(result.data, v)
         setPredResult(`ŷ = ${fmt(y)}${xs.length ? `　x̂ = ${xs.map((x: number) => fmt(x)).join(' / ')}` : ''}`)
       } else {
-        setPredResult(`x 的估计值：${fmt(v)}`)
+        const sd = result.data.popSd
+        if (!sd) throw new Error('标准差为 0，无法标准化')
+        const z = (v - result.data.mean) / sd
+        setPredResult(`标准化值 t = (x − x̄)/σ = ${fmt(z)}`)
       }
     } catch (e) {
       setPredResult(e instanceof Error ? e.message : '错误')
@@ -155,7 +167,7 @@ export function StatsApp(props: AppProps) {
       </div>
       <div class="btn-row" style="margin:6px 0">
         <button class="btn small" onClick={() => setRows((rs) => [...rs, { x: '', y: '', f: '1' }])}>添加行</button>
-        <button class="btn ghost small" onClick={() => setRows((rs) => rs.slice(0, -1))}>删除行</button>
+        <button class="btn ghost small" onClick={() => setRows((rs) => (rs.length > 1 ? rs.slice(0, -1) : rs))}>删除行</button>
         <button class="btn ghost small" onClick={() => setRows([{ x: '', y: '', f: '1' }])}>清空</button>
         <button class="btn" onClick={compute}>计算</button>
       </div>
@@ -196,7 +208,7 @@ export function StatsApp(props: AppProps) {
       ) : null}
       {result ? (
         <div class="row" style="margin-top:6px">
-          <input placeholder="估计值" value={predict} onInput={(e) => setPredict((e.target as HTMLInputElement).value)}
+          <input placeholder={result.kind === 'two' ? '输入数值估计 ŷ / x̂' : '输入 x 计算标准化 t 值'} value={predict} onInput={(e) => setPredict((e.target as HTMLInputElement).value)}
             style="flex:1;background:rgba(255,255,255,.5);border:1px solid #9db198;border-radius:5px;padding:5px;font-size:12px" />
           <button class="btn small" onClick={predictNow}>估计</button>
         </div>
@@ -214,7 +226,7 @@ export function DistApp(props: AppProps) {
   const [params, setParams] = useState<Record<string, string>>({ x: '0', N: '10', p: '0.5', mu: '0', sigma: '1', lower: '-1', upper: '1', area: '0.95', lambda: '3' })
   const [mode, setMode] = useState<'var' | 'list'>('var')
   const [list, setList] = useState('')
-  const [rows, setRows] = useState<Array<{ x: number; v: number | string }> | null>(null)
+  const [rows, setRows] = useState<Array<{ label: string; v: number | string }> | null>(null)
   const [error, setError] = useState<string | null>(null)
   const meta = DIST_META.find((m) => m.kind === kind)!
   const isList = meta.list
@@ -228,13 +240,27 @@ export function DistApp(props: AppProps) {
       const p: Record<string, number> = {}
       for (const [k, v] of Object.entries(params)) p[k] = numOf(v)
       if (isList && mode === 'list') {
-        const items = list.split(/[\s,;，；]+/).filter(Boolean).map(Number)
-        if (!items.length) throw new Error('请输入 x 列表')
-        const out: Array<{ x: number; v: number | string }> = []
+        const rawItems = list.split(/[\s,;，；]+/).filter(Boolean)
+        if (!rawItems.length) throw new Error('请输入 x 列表')
+        if (rawItems.length > 45) throw new Error('列表最多 45 项')
+        const items = rawItems.map(numOf)
+        if (items.some((v) => !Number.isFinite(v))) throw new Error('列表中包含无效数字')
+        const out: Array<{ label: string; v: number | string }> = []
+        let lastNum: number | null = null
         for (const x of items) {
           const pp = { ...p, x }
           const err = validateDist(kind, pp)
-          out.push({ x, v: err ?? to6Sig(distCompute(kind, pp).value) })
+          if (err) {
+            out.push({ label: fmt(x), v: err })
+          } else {
+            const val = to6Sig(distCompute(kind, pp).value)
+            lastNum = val
+            out.push({ label: fmt(x), v: val })
+          }
+        }
+        if (lastNum !== null) {
+          props.calc.ctx.ans = num(lastNum)
+          props.persist?.()
         }
         setRows(out)
         return
@@ -243,7 +269,13 @@ export function DistApp(props: AppProps) {
       if (err) throw new Error(err)
       const val = to6Sig(distCompute(kind, p).value)
       props.calc.ctx.ans = num(val)
-      setRows([{ x: p.x ?? p.lower ?? 0, v: val }])
+      props.persist?.()
+      const label = kind === 'normCd'
+        ? `[${fmt(p.lower)}, ${fmt(p.upper)}]`
+        : kind === 'invNorm'
+          ? fmt(p.area)
+          : fmt(p.x)
+      setRows([{ label, v: val }])
     } catch (e) {
       setError(e instanceof Error ? e.message : '参数错误')
     }
@@ -280,10 +312,15 @@ export function DistApp(props: AppProps) {
       {rows ? (
         <div class="table-wrap">
           <table class="grid">
-            <thead><tr><th>x</th><th>P</th></tr></thead>
+            <thead>
+              <tr>
+                <th>{kind === 'normCd' ? '区间' : kind === 'invNorm' ? '区域' : 'x'}</th>
+                <th>{kind === 'invNorm' ? 'x' : 'P'}</th>
+              </tr>
+            </thead>
             <tbody>
               {rows.map((r, i) => (
-                <tr key={i}><td class="rowhead">{fmt(r.x)}</td><td class="rowhead" style="width:auto;text-align:right">{typeof r.v === 'number' ? fmt(r.v) : r.v}</td></tr>
+                <tr key={i}><td class="rowhead" style="width:auto">{r.label}</td><td class="rowhead" style="width:auto;text-align:right">{typeof r.v === 'number' ? fmt(r.v) : r.v}</td></tr>
               ))}
             </tbody>
           </table>
@@ -309,6 +346,8 @@ export function EquationApp(props: AppProps) {
   const [out, setOut] = useState<any>(null)
   const [error, setError] = useState<string | null>(null)
 
+  const [showComplex, setShowComplex] = useState(props.settings.complex)
+
   const solveLinearNow = () => {
     try {
       setError(null)
@@ -324,43 +363,53 @@ export function EquationApp(props: AppProps) {
     } catch (e) { setError(e instanceof Error ? e.message : '错误'); setOut(null) }
   }
 
-  const solvePolyNow = () => {
+  const solvePolyNow = (allowComplex = showComplex) => {
     try {
       setError(null)
       const coeffs = poly.slice(0, degree + 1).map(numOf)
       if (coeffs.some((v) => !Number.isFinite(v))) throw new Error('请输入全部系数')
       if (coeffs[0] === 0) throw new Error('最高次系数不能为 0')
       const allRoots = polyRoots(coeffs)
-      const roots = props.settings.complex ? allRoots : allRoots.filter((z) => Math.abs(z.im) < 1e-9)
+      const roots = allowComplex ? allRoots : allRoots.filter((z) => Math.abs(z.im) < 1e-8)
       let extra: any = null
       if (degree === 2) extra = quadraticExtremum(coeffs[0], coeffs[1], coeffs[2])
       if (degree === 3) extra = cubicExtrema(coeffs[0], coeffs[1], coeffs[2], coeffs[3])
-      setOut({ kind: 'poly', roots, noReal: !props.settings.complex && roots.length === 0, extra, coeffs })
+      setOut({ kind: 'poly', roots, noReal: !allowComplex && roots.length === 0, extra, coeffs, degree })
     } catch (e) { setError(e instanceof Error ? e.message : '错误'); setOut(null) }
   }
 
   const solveEqNow = () => {
+    const ctx = props.calc.ctx
+    const saved = ctx.vars[varName]
     try {
       setError(null)
-      const parts = eqText.split('=')
-      if (parts.length !== 2) throw new Error('请输入一个等号')
+      const raw = eqText.trim()
+      if (!raw) throw new Error('请输入方程')
+      const parts = raw.split('=')
+      if (parts.length > 2) throw new Error('最多只能有一个等号')
       const lhs = parse(parts[0])
-      const rhs = parse(parts[1])
-      const ctx = props.calc.ctx
+      const rhs = parts.length === 2 ? parse(parts[1]) : null
       const f = (x: number) => {
         ctx.vars[varName] = num(x)
         const a = evaluate(lhs, ctx)
+        if (a.k !== 'num' || !isReal(a.n)) throw new Error('需要实数方程')
+        if (!rhs) return a.n.re.toNumber()
         const b = evaluate(rhs, ctx)
-        if (a.k !== 'num' || b.k !== 'num') throw new Error('需要数值方程')
+        if (b.k !== 'num' || !isReal(b.n)) throw new Error('需要实数方程')
         return a.n.re.toNumber() - b.n.re.toNumber()
       }
       const g = numOf(guess)
       if (!Number.isFinite(g)) throw new Error('初值无效')
       const root = newtonSolve(f, g)
       ctx.vars[varName] = num(root)
+      props.persist?.()
       const residual = f(root)
       setOut({ kind: 'solve', root, residual, varName })
-    } catch (e) { setError(e instanceof Error ? e.message : '无法求解'); setOut(null) }
+    } catch (e) {
+      ctx.vars[varName] = saved
+      setError(e instanceof Error ? e.message : '无法求解')
+      setOut(null)
+    }
   }
 
   return (
@@ -374,7 +423,7 @@ export function EquationApp(props: AppProps) {
       {tab === 'linear' ? (
         <>
           <div class="seg" style="margin-bottom:5px">
-            {[2, 3, 4].map((k) => <button key={k} class={n === k ? 'on' : ''} onClick={() => setN(k)}>{k} 元</button>)}
+            {[2, 3, 4].map((k) => <button key={k} class={n === k ? 'on' : ''} onClick={() => { setN(k); setOut(null); setError(null) }}>{k} 元</button>)}
           </div>
           <div class="table-wrap" style="max-height:210px">
             <table class="grid">
@@ -401,7 +450,8 @@ export function EquationApp(props: AppProps) {
       {tab === 'poly' ? (
         <>
           <div class="seg" style="margin-bottom:5px">
-            {[2, 3, 4].map((k) => <button key={k} class={degree === k ? 'on' : ''} onClick={() => setDegree(k)}>{k} 次</button>)}
+            {[2, 3, 4].map((k) => <button key={k} class={degree === k ? 'on' : ''} onClick={() => { setDegree(k); setOut(null); setError(null) }}>{k} 次</button>)}
+            <button class={showComplex ? 'on' : ''} onClick={() => { const next = !showComplex; setShowComplex(next); if (out?.kind === 'poly') solvePolyNow(next) }}>复数根 {showComplex ? '开' : '关'}</button>
           </div>
           <div class="form-grid">
             {['a', 'b', 'c', 'd', 'e'].slice(0, degree + 1).map((label, i) => (
@@ -409,8 +459,8 @@ export function EquationApp(props: AppProps) {
                 value={poly[i]} onInput={(v) => setPoly((p) => p.map((c, j) => j === i ? v : c))} />
             ))}
           </div>
-          <div class="note" style="margin:4px 0">多项式：a·xⁿ + b·xⁿ⁻¹ + …；勾选设置中的复数可显示复根。</div>
-          <button class="btn" onClick={solvePolyNow}>求解</button>
+          <div class="note" style="margin:4px 0">多项式：a·xⁿ + b·xⁿ⁻¹ + …；点击上方「复数根」可切换显示复数解。</div>
+          <button class="btn" onClick={() => solvePolyNow()}>求解</button>
         </>
       ) : null}
 
@@ -421,7 +471,7 @@ export function EquationApp(props: AppProps) {
             <div class="field">
               <label>求解变量</label>
               <select value={varName} onChange={(e) => setVarName((e.target as HTMLSelectElement).value)}>
-                {['x', 'y', 'z'].map((v) => <option key={v} value={v}>{v}</option>)}
+                {['x', 'y', 'z', 'A', 'B', 'C', 'D', 'E', 'F'].map((v) => <option key={v} value={v}>{v}</option>)}
               </select>
             </div>
             <Field label="初值" value={guess} onInput={setGuess} />
@@ -453,14 +503,16 @@ export function EquationApp(props: AppProps) {
           </div>
           {out.extra && out.extra.x !== undefined ? <div class="note">极值/顶点：({fmt(out.extra.x)}, {fmt(out.extra.y)})</div> : null}
           {out.extra && out.extra.max ? <div class="note">局部极大 ({fmt(out.extra.max.x)}, {fmt(out.extra.max.y)})；局部极小 ({fmt(out.extra.min.x)}, {fmt(out.extra.min.y)})</div> : null}
-          {out.extra === null && degree === 3 ? <div class="note">无极值</div> : null}
+          {out.degree === 3 && out.extra && !out.extra.max && !out.extra.min ? <div class="note">无极值</div> : null}
         </Panel>
       ) : null}
 
       {out?.kind === 'solve' ? (
         <Panel title="解">
-          <KV k={out.varName} v={fmt(out.root)} cls="ok" />
-          <KV k="残差" v={fmt(out.residual, 4)} />
+          <div class="kv">
+            <KV k={out.varName} v={fmt(out.root)} cls="ok" />
+            <KV k="残差" v={fmt(out.residual, 4)} />
+          </div>
         </Panel>
       ) : null}
     </Frame>
@@ -516,132 +568,56 @@ export function InequalityApp(props: AppProps) {
 // =====================================================================
 // 基数
 // =====================================================================
-type BTok = { t: 'num'; v: string } | { t: 'op'; v: string } | { t: 'lp' } | { t: 'rp' }
-
-function tokenizeBase(src: string): BTok[] {
-  const out: BTok[] = []
-  const s = src.replace(/×/g, '*').replace(/÷/g, '/').replace(/−/g, '-')
-  let i = 0
-  while (i < s.length) {
-    const c = s[i]
-    if (/\s/.test(c)) { i++; continue }
-    if (c === '(') { out.push({ t: 'lp' }); i++; continue }
-    if (c === ')') { out.push({ t: 'rp' }); i++; continue }
-    if (/[+\-*/]/.test(c)) { out.push({ t: 'op', v: c }); i++; continue }
-    const words = ['xnor', 'xor', 'and', 'or', 'not', 'neg']
-    const w = words.find((x) => s.startsWith(x, i) && !/[0-9A-Fa-f]/.test(s[i + x.length] ?? ''))
-    if (w) {
-      out.push({ t: 'op', v: w })
-      i += w.length
-      continue
-    }
-    if (/[0-9A-Fa-f]/.test(c)) {
-      let j = i
-      while (j < s.length && /[0-9A-Fa-f]/.test(s[j])) j++
-      out.push({ t: 'num', v: s.slice(i, j) })
-      i = j
-      continue
-    }
-    throw new Error(`无法识别：${c}`)
-  }
-  return out
-}
-
-function evalBase(src: string, base: Base): number {
-  const toks = tokenizeBase(src)
-  let p = 0
-  const peek = () => toks[p]
-  const parseOr = (): number => {
-    let v = parseXor()
-    while (peek()?.t === 'op' && (peek() as any).v === 'or') { p++; v = (v | parseXor()) | 0 }
-    return v
-  }
-  const parseXor = (): number => {
-    let v = parseAnd()
-    while (peek()?.t === 'op' && (peek() as any).v === 'xor') { p++; v = (v ^ parseAnd()) | 0 }
-    return v
-  }
-  const parseAnd = (): number => {
-    let v = parseAdd()
-    while (peek()?.t === 'op' && (peek() as any).v === 'and') { p++; v = (v & parseAdd()) | 0 }
-    return v
-  }
-  const parseAdd = (): number => {
-    let v = parseMul()
-    while (peek()?.t === 'op' && ((peek() as any).v === '+' || (peek() as any).v === '-')) {
-      const op = (peek() as any).v
-      p++
-      const r = parseMul()
-      v = (op === '+' ? v + r : v - r) | 0
-    }
-    return v
-  }
-  const parseMul = (): number => {
-    let v = parseUnary()
-    while (peek()?.t === 'op' && ((peek() as any).v === '*' || (peek() as any).v === '/')) {
-      const op = (peek() as any).v
-      p++
-      const r = parseUnary()
-      v = (op === '*' ? Math.imul(v, r) : Math.trunc(v / r)) | 0
-    }
-    return v
-  }
-  const parseUnary = (): number => {
-    const t = peek()
-    if (t?.t === 'op') {
-      if (t.v === '-') { p++; return (-parseUnary()) | 0 }
-      if (t.v === 'not') { p++; return (~parseUnary()) | 0 }
-      if (t.v === 'neg') { p++; return (-parseUnary()) | 0 }
-    }
-    return parseAtom()
-  }
-  const parseAtom = (): number => {
-    const t = peek()
-    if (!t) throw new Error('表达式不完整')
-    if (t.t === 'lp') {
-      p++
-      const v = parseOr()
-      if (peek()?.t !== 'rp') throw new Error('缺少右括号')
-      p++
-      return v
-    }
-    if (t.t === 'num') {
-      p++
-      const v = parseBase(t.v, base)
-      if (!Number.isFinite(v)) throw new Error(`非法 ${base} 进制数字`)
-      return v
-    }
-    throw new Error('表达式不完整')
-  }
-  const v = parseOr()
-  if (p < toks.length) throw new Error('多余内容')
-  return v | 0
-}
-
 export function BaseNApp(props: AppProps) {
   const [base, setBase] = useState<Base>(10)
   const [expr, setExpr] = useState('')
+  const exprRef = useRef('')
+  const [val, setVal] = useState(0)
   const [result, setResult] = useState('0')
   const [error, setError] = useState<string | null>(null)
 
+  const updateExpr = (next: string) => {
+    exprRef.current = next
+    setExpr(next)
+  }
+
   const digits = base === 16 ? '0123456789ABCDEF' : base === 10 ? '0123456789' : base === 8 ? '01234567' : '01'
-  const press = (t: string) => { setExpr((e) => e + t); setError(null) }
+  const press = (t: string) => { updateExpr(exprRef.current + t); setError(null) }
   const calcNow = () => {
     try {
-      const v = evalBase(expr || '0', base)
+      const v = evalBaseExpr(exprRef.current || '0', base)
+      setVal(v)
       setResult(formatBase(v, base))
       setError(null)
       props.calc.ctx.ans = num(v)
+      props.persist?.()
     } catch (e) {
       setError(e instanceof Error ? e.message : '表达式错误')
       setResult('—')
     }
   }
 
+  const switchBase = (nextBase: Base) => {
+    let cur = val
+    const raw = exprRef.current
+    if (raw.trim()) {
+      try {
+        cur = evalBaseExpr(raw, base)
+        setVal(cur)
+      } catch {
+        /* keep previous numeric value when current draft is incomplete */
+      }
+    }
+    setBase(nextBase)
+    setResult(formatBase(cur, nextBase))
+    updateExpr(cur === 0 && !raw.trim() ? '' : formatBaseShort(cur, nextBase))
+    setError(null)
+  }
+
   return (
     <Frame title="基数" right={`${base} 进制 · 32 位`}>
       <div class="seg" style="margin-bottom:5px">
-        {([2, 8, 10, 16] as Base[]).map((b) => <button key={b} class={base === b ? 'on' : ''} onClick={() => { setBase(b); setExpr(''); setResult('0') }}>{b === 2 ? '二进制' : b === 8 ? '八进制' : b === 10 ? '十进制' : '十六进制'}</button>)}
+        {([2, 8, 10, 16] as Base[]).map((b) => <button key={b} class={base === b ? 'on' : ''} onClick={() => switchBase(b)}>{b === 2 ? '二进制' : b === 8 ? '八进制' : b === 10 ? '十进制' : '十六进制'}</button>)}
       </div>
       <div class="lcd" style="min-height:auto;margin-bottom:6px;padding:6px 8px">
         <div class="input-wrap" style="min-height:24px;font-size:16px">{expr || '0'}</div>
@@ -653,13 +629,16 @@ export function BaseNApp(props: AppProps) {
         {(['and', 'or', 'xor', 'xnor', 'not', 'neg'] as const).map((o) => <button class="key fn" key={o} style="min-height:32px;font-size:10px" onClick={() => press(` ${o} `)}>{o}</button>)}
       </div>
       <div class="btn-row" style="margin-top:6px">
-        <button class="btn ghost small" onClick={() => { setExpr(''); setResult('0'); setError(null) }}>AC</button>
-        <button class="btn ghost small" onClick={() => setExpr((e) => e.slice(0, -1))}>DEL</button>
+        <button class="btn ghost small" onClick={() => { updateExpr(''); setVal(0); setResult('0'); setError(null) }}>AC</button>
+        <button class="btn ghost small" onClick={() => updateExpr(exprRef.current.slice(0, -1))}>DEL</button>
         <button class="btn" onClick={calcNow}>=</button>
       </div>
       <ErrorLine text={error} />
-      <div class="note mono" style="margin-top:4px;word-break:break-all">
-        二进制：{toBin32(parseBase(result.replace(/\s/g, ''), base) || 0).replace(/(.{4})(?=.)/g, '$1 ')}
+      <div class="kv" style="margin-top:6px">
+        <KV k="DEC" v={formatBaseShort(val, 10)} />
+        <KV k="HEX" v={`0x${formatBase(val, 16)}`} />
+        <KV k="OCT" v={formatBaseShort(val, 8)} />
+        <KV k="BIN" v={toBin32(val).replace(/(.{4})(?=.)/g, '$1 ')} />
       </div>
     </Frame>
   )
@@ -702,8 +681,9 @@ export function MatrixApp(props: AppProps) {
   }
 
   const persist = (): Mat => {
-    const m: Mat = cells.map((row) => row.map((s) => num(evalNum(calc, s || '0'))))
+    const m: Mat = cells.map((row) => row.map((s) => evalExactNum(calc, s || '0')))
     calc.ctx.matrices[name] = m
+    props.persist?.()
     return m
   }
 
@@ -715,6 +695,13 @@ export function MatrixApp(props: AppProps) {
   }
 
   const show = (v: Value, label: string) => {
+    if (v.k === 'mat') {
+      calc.ctx.matAns = v.m
+      props.persist?.()
+    } else if (v.k === 'num') {
+      calc.ctx.ans = v.n
+      props.persist?.()
+    }
     const f = formatValue(v, settings)
     setOut({ latex: f.latex, text: `${label} = ${f.text}` })
     setError(null)
@@ -737,6 +724,8 @@ export function MatrixApp(props: AppProps) {
         show({ k: 'mat', m: matMul(m, m) }, '²')
       } else if (kind === 'add') {
         show({ k: 'mat', m: matAdd(matFrom('MatA'), matFrom('MatB')) }, 'A+B')
+      } else if (kind === 'sub') {
+        show({ k: 'mat', m: matSub(matFrom('MatA'), matFrom('MatB')) }, 'A−B')
       } else if (kind === 'mul') {
         show({ k: 'mat', m: matMul(matFrom('MatA'), matFrom('MatB')) }, 'A×B')
       } else if (kind === 'id') {
@@ -774,6 +763,7 @@ export function MatrixApp(props: AppProps) {
         <button class="btn ghost small" onClick={() => op('sq')}>平方</button>
         <button class="btn ghost small" onClick={() => op('id')}>单位阵</button>
         <button class="btn ghost small" onClick={() => op('add')}>A+B</button>
+        <button class="btn ghost small" onClick={() => op('sub')}>A−B</button>
         <button class="btn ghost small" onClick={() => op('mul')}>A×B</button>
       </div>
       <ErrorLine text={error} />
@@ -809,41 +799,35 @@ export function VectorApp(props: AppProps) {
     setOut({ latex: f.latex, text: `${label} = ${f.text}` })
     setError(null)
   }
+  const persist = (): Vec => {
+    const v = cells.map((s) => evalExactNum(calc, s || '0'))
+    calc.ctx.vectors[name] = v
+    props.persist?.()
+    return v
+  }
   const save = () => {
     try {
-      const v = cells.map((s) => num(evalNum(calc, s || '0')))
-      calc.ctx.vectors[name] = v
+      persist()
       toast(`${name} 已保存`)
     } catch (e) { toast(e instanceof Error ? e.message : '保存失败') }
   }
   const op = (kind: string) => {
     try {
-      const a = vecFrom('VctA'), b = vecFrom('VctB')
-      if (kind === 'dot') show({ k: 'num', n: num(a.reduce((s, x, i) => s + x.re.toNumber() * b[i].re.toNumber(), 0)) }, 'Dot')
-      if (kind === 'cross') {
-        if (a.length !== 3) throw new Error('叉积需要 3 维向量')
-        const v = [
-          num(a[1].re.toNumber() * b[2].re.toNumber() - a[2].re.toNumber() * b[1].re.toNumber()),
-          num(a[2].re.toNumber() * b[0].re.toNumber() - a[0].re.toNumber() * b[2].re.toNumber()),
-          num(a[0].re.toNumber() * b[1].re.toNumber() - a[1].re.toNumber() * b[0].re.toNumber()),
-        ]
-        show({ k: 'vec', v }, 'Cross')
-      }
-      if (kind === 'angle') {
-        const dot = a.reduce((s, x, i) => s + x.re.toNumber() * b[i].re.toNumber(), 0)
-        const na = Math.sqrt(a.reduce((s, x) => s + x.re.toNumber() ** 2, 0))
-        const nb = Math.sqrt(b.reduce((s, x) => s + x.re.toNumber() ** 2, 0))
-        const ang = (Math.acos(Math.max(-1, Math.min(1, dot / (na * nb)))) * 180) / Math.PI
-        show({ k: 'num', n: num(ang) }, 'Angle')
-      }
+      const cur = persist()
       if (kind === 'unit') {
-        const n = Math.sqrt(a.reduce((s, x) => s + x.re.toNumber() ** 2, 0))
-        show({ k: 'vec', v: a.map((x) => num(x.re.toNumber() / n)) }, 'UnitV')
+        show({ k: 'vec', v: unit(cur) }, `UnitV(${name})`)
+        return
       }
       if (kind === 'abs') {
-        const n = Math.sqrt(a.reduce((s, x) => s + x.re.toNumber() ** 2, 0))
-        show({ k: 'num', n: num(n) }, 'Abs')
+        show({ k: 'num', n: norm(cur) }, `Abs(${name})`)
+        return
       }
+      const a = vecFrom('VctA'), b = vecFrom('VctB')
+      if (kind === 'dot') show({ k: 'num', n: dot(a, b) }, 'Dot')
+      if (kind === 'cross') show({ k: 'vec', v: cross(a, b) }, 'Cross')
+      if (kind === 'angle') show({ k: 'num', n: angleBetween(a, b, settings.angle) }, 'Angle')
+      if (kind === 'add') show({ k: 'vec', v: vecAdd(a, b) }, 'A+B')
+      if (kind === 'sub') show({ k: 'vec', v: vecSub(a, b) }, 'A−B')
     } catch (e) { setError(e instanceof Error ? e.message : '运算错误'); setOut(null) }
   }
 
@@ -870,11 +854,13 @@ export function VectorApp(props: AppProps) {
         <button class="btn ghost small" onClick={() => op('angle')}>夹角</button>
         <button class="btn ghost small" onClick={() => op('unit')}>单位向量</button>
         <button class="btn ghost small" onClick={() => op('abs')}>模</button>
+        <button class="btn ghost small" onClick={() => op('add')}>A+B</button>
+        <button class="btn ghost small" onClick={() => op('sub')}>A−B</button>
       </div>
       <ErrorLine text={error} />
       {out ? <div class="matrix-view"><MathBlock latex={out.latex} /></div> : null}
       {out ? <div class="note mono">{out.text}</div> : null}
-      <div class="note">点积、叉积、夹角使用 VctA 与 VctB；叉积仅支持 3 维。</div>
+      <div class="note">模与单位向量作用于当前向量；点积/叉积/夹角/加减使用 VctA 与 VctB（夹角遵循设置中的角度单位）。</div>
     </Frame>
   )
 }
@@ -898,6 +884,7 @@ export function RatioApp(props: AppProps) {
       if (!Number.isFinite(x)) throw new Error('系数无效')
       setResult(fmt(x))
       props.calc.ctx.ans = num(x)
+      props.persist?.()
     } catch (e) { setError(e instanceof Error ? e.message : '错误'); setResult(null) }
   }
 
@@ -932,20 +919,22 @@ export function TableApp(props: AppProps) {
   const [end, setEnd] = useState('5')
   const [step, setStep] = useState('1')
   const [rows, setRows] = useState<TableRow[]>([])
+  const [hasG, setHasG] = useState(false)
   const [error, setError] = useState<string | null>(null)
 
   const make = () => {
     try {
       setError(null)
-      const gResolved = g.trim() ? g.replace(/f\(x\)/g, `(${f})`) : ''
+      const gText = g.trim()
       const rs = buildTable({
         f: f.trim() || undefined,
-        g: gResolved || undefined,
+        g: gText || undefined,
         start: numOf(start),
         end: numOf(end),
         step: numOf(step),
         ctx: calc.ctx,
       })
+      setHasG(Boolean(gText))
       setRows(rs)
     } catch (e) { setError(e instanceof Error ? e.message : '错误'); setRows([]) }
   }
@@ -964,13 +953,13 @@ export function TableApp(props: AppProps) {
       {rows.length ? (
         <div class="table-wrap" style="margin-top:6px;max-height:260px">
           <table class="grid">
-            <thead><tr><th>x</th><th>f(x)</th>{g.trim() ? <th>g(x)</th> : null}</tr></thead>
+            <thead><tr><th>x</th><th>f(x)</th>{hasG ? <th>g(x)</th> : null}</tr></thead>
             <tbody>
               {rows.map((r, i) => (
                 <tr key={i}>
                   <td class="rowhead" style="width:auto;text-align:right">{fmt(r.x)}</td>
                   <td class="rowhead" style="width:auto;text-align:right">{r.fError ? 'ERR' : r.f === null ? '' : fmt(r.f)}</td>
-                  {g.trim() ? <td class="rowhead" style="width:auto;text-align:right">{r.gError ? 'ERR' : r.g === null ? '' : fmt(r.g)}</td> : null}
+                  {hasG ? <td class="rowhead" style="width:auto;text-align:right">{r.gError ? 'ERR' : r.g === null ? '' : fmt(r.g)}</td> : null}
                 </tr>
               ))}
             </tbody>
@@ -996,8 +985,8 @@ export function SheetApp(props: AppProps) {
   helperRef.current = helperRef.current ?? new Calculator(settings)
   helperRef.current.setSettings(settings)
 
-  const compute = () => {
-    const res = evaluateSheet(cells, (src) => {
+  const compute = (nextCells = cells) => {
+    const res = evaluateSheet(nextCells, (src) => {
       const r = helperRef.current!.eval(src)
       if (r.error) throw new Error(r.error)
       if (r.value.k !== 'num') throw new Error('需要数值')
@@ -1007,25 +996,45 @@ export function SheetApp(props: AppProps) {
     setView('value')
   }
 
-  const commitBar = () => {
-    setCells((c) => ({ ...c, [sel]: bar }))
+  const commitBar = (andCompute = false) => {
+    const next = { ...cells, [sel]: bar }
+    setCells(next)
     toast(`${sel} 已写入`)
+    if (andCompute) compute(next)
+  }
+
+  const fillDown = () => {
+    const p = parseRef(sel)
+    if (!p || p.row >= SHEET_ROWS) { toast('已到最后一行'); return }
+    const src = cells[sel] ?? bar
+    if (!src.trim()) { toast('当前单元格为空'); return }
+    const targetId = cellId(p.col, p.row + 1)
+    const shifted = shiftFormula(src, 0, 1)
+    setCells((c) => ({ ...c, [targetId]: shifted }))
+    setSel(targetId)
+    setBar(shifted)
+    toast(`已填充至 ${targetId}`)
   }
 
   return (
     <Frame title="数据表格" right="45 × 5">
       <div class="row" style="margin-bottom:4px">
         <span class="chip on mono">{sel}</span>
-        <input value={bar} onInput={(e) => setBar((e.target as HTMLInputElement).value)}
+        <input
+          value={bar}
+          onInput={(e) => setBar((e.target as HTMLInputElement).value)}
+          onKeyDown={(e) => { if (e.key === 'Enter') { e.preventDefault(); commitBar(true) } }}
           placeholder="输入数值、公式（= 开头）或 A1 引用"
-          style="flex:1;background:rgba(255,255,255,.55);border:1px solid #a9bda2;border-radius:5px;padding:5px;font-size:12px;font-family:monospace" />
-        <button class="btn small" onClick={commitBar}>写入</button>
+          style="flex:1;background:rgba(255,255,255,.55);border:1px solid #a9bda2;border-radius:5px;padding:5px;font-size:12px;font-family:monospace"
+        />
+        <button class="btn small" onClick={() => commitBar(false)}>写入</button>
       </div>
       <div class="btn-row" style="margin-bottom:4px">
-        <button class="btn small" onClick={compute}>重新计算</button>
+        <button class="btn small" onClick={() => compute()}>重新计算</button>
         <button class={`btn ghost small ${view === 'formula' ? 'on' : ''}`} onClick={() => setView('formula')}>公式</button>
         <button class={`btn ghost small ${view === 'value' ? 'on' : ''}`} onClick={() => setView('value')}>数值</button>
-        <button class="btn warn small" onClick={() => { setCells({}); setResults(null); toast('表格已清空') }}>全部清除</button>
+        <button class="btn ghost small" onClick={fillDown}>向下填充</button>
+        <button class="btn warn small" onClick={() => { setCells({}); setResults(null); setBar(''); toast('表格已清空') }}>全部清除</button>
       </div>
       <div class="table-wrap" style="max-height:300px">
         <table class="grid">
@@ -1058,6 +1067,7 @@ export function SheetApp(props: AppProps) {
                         onInput={(e) => {
                           const v = (e.target as HTMLInputElement).value
                           setCells((c) => ({ ...c, [id]: v }))
+                          if (sel === id) setBar(v)
                         }}
                       />
                     </td>
@@ -1082,8 +1092,16 @@ export function SettingsApp(props: AppProps) {
 
   const resetAll = () => {
     calc.reset()
+    setDigits(defaultSettings.digits)
     applySettings({ ...defaultSettings })
+    props.clearPersisted?.()
     toast('已恢复初始设置')
+  }
+
+  const setDisplay = (d: Settings['display']) => {
+    const nextDigits = d === 'Sci' ? Math.max(1, Math.min(10, digits)) : d === 'Fix' ? Math.max(0, Math.min(9, digits)) : digits
+    setDigits(nextDigits)
+    applySettings({ display: d, digits: nextDigits })
   }
 
   return (
@@ -1106,7 +1124,7 @@ export function SettingsApp(props: AppProps) {
         <div class="setting-row">
           <div><div class="label">显示格式</div><div class="hint">Norm / Fix / Sci</div></div>
           <div class="setting-control">
-            {(['Norm1', 'Norm2', 'Fix', 'Sci'] as const).map((d) => <button key={d} class={settings.display === d ? 'on' : ''} onClick={() => applySettings({ display: d, digits })}>{d}</button>)}
+            {(['Norm1', 'Norm2', 'Fix', 'Sci'] as const).map((d) => <button key={d} class={settings.display === d ? 'on' : ''} onClick={() => setDisplay(d)}>{d}</button>)}
           </div>
         </div>
         {(settings.display === 'Fix' || settings.display === 'Sci') ? (
@@ -1131,6 +1149,13 @@ export function SettingsApp(props: AppProps) {
           <div class="setting-control">
             <button class={!settings.eng ? 'on' : ''} onClick={() => applySettings({ eng: false })}>关</button>
             <button class={settings.eng ? 'on' : ''} onClick={() => applySettings({ eng: true })}>开</button>
+          </div>
+        </div>
+        <div class="setting-row">
+          <div><div class="label">复数模式</div><div class="hint">允许虚数与复根</div></div>
+          <div class="setting-control">
+            <button class={!settings.complex ? 'on' : ''} onClick={() => applySettings({ complex: false })}>关</button>
+            <button class={settings.complex ? 'on' : ''} onClick={() => applySettings({ complex: true })}>开</button>
           </div>
         </div>
         <div class="setting-row">

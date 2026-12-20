@@ -28,34 +28,47 @@ export interface OneVar {
   max: number
 }
 
-function weighted(x: number[], freq?: number[]): number[] {
-  if (!freq) return x.slice()
-  const out: number[] = []
-  x.forEach((v, i) => {
-    const f = Math.max(0, Math.round(freq[i] ?? 1))
-    for (let k = 0; k < f; k++) out.push(v)
-  })
-  return out
-}
-
-function quantile(sorted: number[], p: number): number {
-  if (!sorted.length) return NaN
-  if (sorted.length === 1) return sorted[0]
-  const h = (sorted.length - 1) * p
+function weightedQuantile(pairs: Array<{ v: number; w: number }>, total: number, p: number): number {
+  if (!pairs.length || total <= 0) return NaN
+  if (total === 1) return pairs[0].v
+  const atIndex = (idx: number): number => {
+    let acc = 0
+    for (const item of pairs) {
+      acc += item.w
+      if (idx < acc) return item.v
+    }
+    return pairs[pairs.length - 1].v
+  }
+  const h = (total - 1) * p
   const lo = Math.floor(h)
-  return sorted[lo] + (sorted[Math.min(lo + 1, sorted.length - 1)] - sorted[lo]) * (h - lo)
+  const hi = Math.min(lo + 1, total - 1)
+  return atIndex(lo) + (atIndex(hi) - atIndex(lo)) * (h - lo)
 }
 
 export function oneVar(x: number[], freq?: number[]): OneVar {
-  const data = weighted(x, freq)
-  const n = data.length
+  const pairs: Array<{ v: number; w: number }> = []
+  let n = 0
+  let sum = 0
+  let sumSq = 0
+  for (let i = 0; i < x.length; i++) {
+    const f = freq ? Math.max(0, Math.round(freq[i] ?? 1)) : 1
+    if (!f) continue
+    const v = x[i]
+    pairs.push({ v, w: f })
+    n += f
+    sum += f * v
+    sumSq += f * v * v
+  }
   if (!n) throw new Error('没有数据')
-  const sum = data.reduce((a, b) => a + b, 0)
-  const sumSq = data.reduce((a, b) => a + b * b, 0)
   const mean = sum / n
-  const popVar = sumSq / n - mean * mean
-  const sampVar = n > 1 ? (sumSq - n * mean * mean) / (n - 1) : NaN
-  const sorted = data.slice().sort((a, b) => a - b)
+  let ss = 0
+  for (const item of pairs) {
+    const d = item.v - mean
+    ss += item.w * d * d
+  }
+  const popVar = ss / n
+  const sampVar = n > 1 ? ss / (n - 1) : NaN
+  pairs.sort((a, b) => a.v - b.v)
   return {
     n,
     sum,
@@ -65,11 +78,11 @@ export function oneVar(x: number[], freq?: number[]): OneVar {
     popSd: Math.sqrt(Math.max(0, popVar)),
     sampVar,
     sampSd: Math.sqrt(Math.max(0, sampVar)),
-    min: sorted[0],
-    q1: quantile(sorted, 0.25),
-    median: quantile(sorted, 0.5),
-    q3: quantile(sorted, 0.75),
-    max: sorted[n - 1],
+    min: pairs[0].v,
+    q1: weightedQuantile(pairs, n, 0.25),
+    median: weightedQuantile(pairs, n, 0.5),
+    q3: weightedQuantile(pairs, n, 0.75),
+    max: pairs[pairs.length - 1].v,
   }
 }
 
@@ -120,18 +133,30 @@ export interface Regression {
   sums: TwoVarSums
 }
 
-function linearFit(xs: number[], ys: number[]): { a: number; b: number; r: number } {
-  const n = xs.length
-  const sx = xs.reduce((a, b) => a + b, 0)
-  const sy = ys.reduce((a, b) => a + b, 0)
-  const sxx = xs.reduce((a, b) => a + b * b, 0)
-  const syy = ys.reduce((a, b) => a + b * b, 0)
-  const sxy = xs.reduce((a, b, i) => a + b * ys[i], 0)
-  const denom = n * sxx - sx * sx
-  const b = denom === 0 ? 0 : (n * sxy - sx * sy) / denom
-  const a = (sy - b * sx) / n
-  const rDen = Math.sqrt((n * sxx - sx * sx) * (n * syy - sy * sy))
-  const r = rDen === 0 ? 0 : (n * sxy - sx * sy) / rDen
+function linearFit(xs: number[], ys: number[], ws: number[]): { a: number; b: number; r: number } {
+  let n = 0, sx = 0, sy = 0
+  for (let i = 0; i < xs.length; i++) {
+    const w = ws[i]
+    n += w
+    sx += w * xs[i]
+    sy += w * ys[i]
+  }
+  if (!n) throw new Error('没有数据')
+  const mx = sx / n
+  const my = sy / n
+  let sxx = 0, syy = 0, sxy = 0
+  for (let i = 0; i < xs.length; i++) {
+    const w = ws[i]
+    const dx = xs[i] - mx
+    const dy = ys[i] - my
+    sxx += w * dx * dx
+    syy += w * dy * dy
+    sxy += w * dx * dy
+  }
+  const b = sxx === 0 ? 0 : sxy / sxx
+  const a = my - b * mx
+  const rDen = Math.sqrt(sxx * syy)
+  const r = rDen === 0 ? 0 : sxy / rDen
   return { a, b, r }
 }
 
@@ -164,12 +189,6 @@ export function regression(x: number[], y: number[], type: RegType, freq?: numbe
     if (!f) continue
     X.push(x[i]); Y.push(y[i] ?? 0); W.push(f)
   }
-  const expand = (arr: number[]): number[] => {
-    const out: number[] = []
-    arr.forEach((v, i) => { for (let k = 0; k < W[i]; k++) out.push(v) })
-    return out
-  }
-
   if (type === 'quad') {
     const s = sums
     const m = [
@@ -190,27 +209,32 @@ export function regression(x: number[], y: number[], type: RegType, freq?: numbe
     case 'linear':
       break
     case 'ln':
+      if (X.some((v) => v <= 0)) throw new Error('对数回归要求所有 x > 0')
       tx = X.map((v) => Math.log(v))
       break
     case 'exp':
+      if (Y.some((v) => v <= 0)) throw new Error('指数回归要求所有 y > 0')
       ty = Y.map((v) => Math.log(v))
       backA = Math.exp
       break
     case 'abExp':
+      if (Y.some((v) => v <= 0)) throw new Error('ab 指数回归要求所有 y > 0')
       ty = Y.map((v) => Math.log(v))
       backA = Math.exp
       backB = Math.exp
       break
     case 'power':
+      if (X.some((v) => v <= 0) || Y.some((v) => v <= 0)) throw new Error('乘方回归要求所有 x > 0 且 y > 0')
       tx = X.map((v) => Math.log(v))
       ty = Y.map((v) => Math.log(v))
       backA = Math.exp
       break
     case 'inverse':
+      if (X.some((v) => v === 0)) throw new Error('逆回归要求所有 x ≠ 0')
       tx = X.map((v) => 1 / v)
       break
   }
-  const fit = linearFit(expand(tx), expand(ty))
+  const fit = linearFit(tx, ty, W)
   return { type, a: backA(fit.a), b: backB(fit.b), r: fit.r, sums }
 }
 
@@ -218,29 +242,30 @@ export function regPredictY(reg: Regression, x: number): number {
   switch (reg.type) {
     case 'linear': return reg.a + reg.b * x
     case 'quad': return reg.a + reg.b * x + (reg.c ?? 0) * x * x
-    case 'ln': return reg.a + reg.b * Math.log(x)
+    case 'ln': return x > 0 ? reg.a + reg.b * Math.log(x) : NaN
     case 'exp': return reg.a * Math.exp(reg.b * x)
     case 'abExp': return reg.a * Math.pow(reg.b, x)
-    case 'power': return reg.a * Math.pow(x, reg.b)
-    case 'inverse': return reg.a + reg.b / x
+    case 'power': return x > 0 ? reg.a * Math.pow(x, reg.b) : NaN
+    case 'inverse': return x !== 0 ? reg.a + reg.b / x : NaN
   }
 }
 
 export function regPredictX(reg: Regression, y: number): number[] {
+  const clean = (xs: number[]) => xs.filter((v) => Number.isFinite(v))
   switch (reg.type) {
-    case 'linear': return reg.b === 0 ? [] : [(y - reg.a) / reg.b]
+    case 'linear': return reg.b === 0 ? [] : clean([(y - reg.a) / reg.b])
     case 'quad': {
       const a = reg.c ?? 0, b = reg.b, c = reg.a - y
-      if (Math.abs(a) < 1e-15) return b === 0 ? [] : [-c / b]
+      if (Math.abs(a) < 1e-15) return b === 0 ? [] : clean([-c / b])
       const d = b * b - 4 * a * c
       if (d < 0) return []
       const s = Math.sqrt(d)
-      return [(-b + s) / (2 * a), (-b - s) / (2 * a)]
+      return clean([(-b + s) / (2 * a), (-b - s) / (2 * a)])
     }
-    case 'ln': return [Math.exp((y - reg.a) / reg.b)]
-    case 'exp': return reg.b === 0 ? [] : [Math.log(y / reg.a) / reg.b]
-    case 'abExp': return [Math.log(y / reg.a) / Math.log(reg.b)]
-    case 'power': return [Math.pow(y / reg.a, 1 / reg.b)]
-    case 'inverse': return [(reg.b) / (y - reg.a)]
+    case 'ln': return reg.b === 0 ? [] : clean([Math.exp((y - reg.a) / reg.b)])
+    case 'exp': return reg.b === 0 || reg.a === 0 || y / reg.a <= 0 ? [] : clean([Math.log(y / reg.a) / reg.b])
+    case 'abExp': return reg.a === 0 || reg.b <= 0 || reg.b === 1 || y / reg.a <= 0 ? [] : clean([Math.log(y / reg.a) / Math.log(reg.b)])
+    case 'power': return reg.a === 0 || reg.b === 0 || y / reg.a <= 0 ? [] : clean([Math.pow(y / reg.a, 1 / reg.b)])
+    case 'inverse': return y === reg.a ? [] : clean([reg.b / (y - reg.a)])
   }
 }

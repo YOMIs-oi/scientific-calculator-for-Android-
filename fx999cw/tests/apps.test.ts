@@ -5,9 +5,9 @@ import { normCdf, normPdf, invNormCdf, binomPdf, binomCd, poisPdf, poisCd, distC
 import { oneVar, regression, regPredictY, regPredictX } from '../src/engine/apps/stats.js'
 import { solveLinear, polyRoots, realRoots, quadraticExtremum } from '../src/engine/apps/equation.js'
 import { solveInequality } from '../src/engine/apps/inequality.js'
-import { parseBase, formatBase, baseOp, toBin32 } from '../src/engine/apps/basen.js'
+import { parseBase, formatBase, baseOp, toBin32, evalBaseExpr } from '../src/engine/apps/basen.js'
 import { solveRatio } from '../src/engine/apps/ratio.js'
-import { evaluateSheet } from '../src/engine/apps/sheet.js'
+import { evaluateSheet, shiftFormula } from '../src/engine/apps/sheet.js'
 import { buildTable } from '../src/engine/apps/table.js'
 import { makeCtx, defaultSettings } from '../src/engine/index.js'
 
@@ -106,6 +106,20 @@ describe('equation and inequality', () => {
     assert.equal(solveInequality([1, 0, 1], '>').text, '所有实数')
     assert.equal(solveInequality([1, 0, 1], '<').text, '无解')
     assert.equal(solveInequality([1, 0, -4], '≥').text, 'x≤-2 或 x≥2')
+    // Edge cases: isolated point roots & merged closed intervals & punctured reals
+    assert.equal(solveInequality([1, 0, 0], '≤').text, 'x=0')
+    assert.equal(solveInequality([1, 0, 0], '≥').text, '所有实数')
+    assert.equal(solveInequality([1, 0, 0], '>').text, 'x≠0')
+    assert.equal(solveInequality([1, -5, 7, -3], '≥').text, 'x=1 或 x≥3')
+  })
+
+  it('finds large and repeated polynomial roots accurately', () => {
+    const r = realRoots([1, 0, 0, -1000000])
+    near(r[0], 100, 1e-6)
+    const z = realRoots([1, -2, 0, 0])
+    assert.equal(z.length, 3)
+    near(z[0], 0)
+    near(z[2], 2)
   })
 })
 
@@ -116,14 +130,19 @@ describe('base-n', () => {
     assert.equal(formatBase(-1, 16), 'FFFFFFFF')
     assert.equal(formatBase(-1, 2), '1111 1111 1111 1111 1111 1111 1111 1111')
     assert.equal(toBin32(255).slice(-8), '11111111')
+    assert.ok(Number.isNaN(parseBase('10000000000', 10)))
+    assert.ok(Number.isNaN(parseBase('1FFFFFFFF', 16)))
   })
 
-  it('bitwise ops', () => {
+  it('bitwise ops and expressions including xnor and div-by-zero', () => {
     assert.equal(baseOp('and', 12, 10), 8)
     assert.equal(baseOp('or', 12, 10), 14)
     assert.equal(baseOp('xor', 12, 10), 6)
     assert.equal(baseOp('not', 0), -1)
     assert.equal(baseOp('neg', 5), -5)
+    assert.equal(evalBaseExpr('12 xnor 10', 10), -7)
+    assert.equal(evalBaseExpr('FF and 0F', 16), 15)
+    assert.throws(() => evalBaseExpr('10 / 0', 10))
   })
 })
 
@@ -134,17 +153,21 @@ describe('ratio and table', () => {
     assert.throws(() => solveRatio('ABXD', 1, 0, 0, 4))
   })
 
-  it('function table', () => {
+  it('function table including composite g(x)=f(x)*2-x and f(x+1)', () => {
     const ctx = makeCtx(defaultSettings)
-    const rows = buildTable({ f: 'x²', start: 1, end: 5, step: 1, ctx })
+    const rows = buildTable({ f: 'x²', g: 'f(x)×2−x', start: 1, end: 5, step: 1, ctx })
     assert.equal(rows.length, 5)
     assert.equal(rows[2].f, 9)
+    assert.equal(rows[2].g, 15)
+    const shifted = buildTable({ f: 'x²', g: 'f(x+1)', start: 1, end: 3, step: 1, ctx })
+    assert.equal(shifted[0].g, 4)
+    assert.equal(shifted[2].g, 16)
   })
 })
 
 describe('spreadsheet', () => {
-  it('resolves references and ranges', () => {
-    const cells = { A1: '1', A2: '2', A3: '=A1+A2', B1: '=Sum(A1:A3)', B2: '=Mean(A1:A3)' }
+  it('resolves references, ranges, scientific notation, errors, and formula shifting', () => {
+    const cells = { A1: '1', A2: '2', A3: '=A1+A2', B1: '=Sum($A$1:$A$3)', B2: '=Mean(A1:A3)', C1: '=1E2+A1' }
     const calc = new Calculator()
     const r = evaluateSheet(cells, (s) => {
       const v = calc.eval(s)
@@ -155,10 +178,20 @@ describe('spreadsheet', () => {
     assert.equal(r.A3.value, 3)
     assert.equal(r.B1.value, 6)
     assert.equal(r.B2.value, 2)
+    assert.equal(r.C1.value, 101)
+    assert.equal(shiftFormula('=A1+$B$1+C$2', 0, 1), '=A2+$B$1+C$2')
   })
 
-  it('detects cycles', () => {
+  it('detects cycles and propagates cell errors', () => {
     const r = evaluateSheet({ A1: '=A2', A2: '=A1' }, (s) => Number(s))
     assert.equal(r.A1.error, '循环引用')
+    const calc = new Calculator()
+    const r2 = evaluateSheet({ A1: '=1/0', A2: '=A1+1' }, (s) => {
+      const v = calc.eval(s)
+      if (v.error) throw new Error(v.error)
+      return v.value.k === 'num' ? v.value.n.re.toNumber() : NaN
+    })
+    assert.ok(r2.A1.error)
+    assert.ok(r2.A2.error)
   })
 })

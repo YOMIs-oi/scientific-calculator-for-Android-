@@ -75,6 +75,12 @@ export function richToExpression(value: string): { expr: string; error?: string 
     }
     const f = [0, 1, 2].map((i) => fieldText(tok, i))
     const need = FIELD_COUNT[tok.kind]
+    if (tok.kind === 'G') {
+      if (!f[0]) return { expr: '', error: '模板未填完整' }
+      if (f.some((x) => /[{}]/.test(x))) return { expr: '', error: '模板内不支持嵌套' }
+      out += `DMS(${f[0]},${f[1] || '0'},${f[2] || '0'})`
+      continue
+    }
     if (f.slice(0, need).some((x) => !x)) return { expr: '', error: '模板未填完整' }
     if (f.slice(0, need).some((x) => /[{}]/.test(x))) return { expr: '', error: '模板内不支持嵌套' }
     switch (tok.kind) {
@@ -82,7 +88,6 @@ export function richToExpression(value: string): { expr: string; error?: string 
       case 'M': out += `mixed(${f[0]},${f[1]},${f[2]})`; break
       case 'I': out += `Integral(${f[0]},${f[1]},${f[2]})`; break
       case 'D': out += `Diff(${f[0]},${f[1]})`; break
-      case 'G': out += `DMS(${f[0]},${f[1]},${f[2]})`; break
     }
   }
   return { expr: out }
@@ -124,6 +129,23 @@ export function templateSyntaxIndices(value: string): Set<number> {
     }
   }
   return set
+}
+
+/** Move to the next (or previous) template field when pressing Tab. */
+export function nextRichField(value: string, pos: number, reverse = false): number | null {
+  for (const tok of scanRich(value)) {
+    if (tok.t !== 'template') continue
+    for (let k = 0; k < tok.fields.length; k++) {
+      const f = tok.fields[k]
+      if (pos >= f.start && pos <= f.end) {
+        if (!reverse) {
+          return k + 1 < tok.fields.length ? tok.fields[k + 1].end : tok.end
+        }
+        return k > 0 ? tok.fields[k - 1].end : tok.start
+      }
+    }
+  }
+  return null
 }
 
 /** Move the caret one visible step, skipping template syntax that has no field. */
